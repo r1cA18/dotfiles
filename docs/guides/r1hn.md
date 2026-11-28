@@ -59,6 +59,43 @@ r1hn account list --check   # login状態を確認
 
 新しい設定directoryへのloginと登録は`r1hn account login`でも行える。
 
+## API課金のClaude account
+
+Claude Codeは設定directoryごとにsubscriptionのloginかAPI keyを持つ。API課金で使うaccountは専用の設定directoryでConsoleへloginし、`metered`として登録する。
+`r1hn account login`はClaudeで常に`auth login --claudeai`を使うので、このaccountは手でloginする。
+
+1. directoryを作る: `mkdir -m 700 ~/.local/state/r1hn/accounts/<dir>`
+2. loginする: `CLAUDE_CONFIG_DIR=~/.local/state/r1hn/accounts/<dir> claude auth login --console`。このcommandはdirectoryにAPI keyを保存する(Claude Code 2.1.332で確認)。`/login`の画面から入るときは`Create an API key`を選ぶ
+3. 登録する: `r1hn account add <id> --provider claude --config-dir ~/.local/state/r1hn/accounts/<dir> --group <group> --billing metered`
+4. `r1hn account list --check`で`logged-in`になることを確認する
+5. 起動する: `cl --account <id>`。起動後の`/status`が`API key: /login managed key`を示す
+
+- r1hnのpinがr1-harness #175(`routing::Pay`)を含めば、subscription accountと同じgroupに置ける。`[routing] metered = "off"`の間、名指ししない起動とlimit後の移動はAPI keyへ流れない。それより前のr1hnでは別groupに置く
+- idは同じaddressのsubscription accountと重ならない名前にする。addressから作る既定のidは衝突する
+- Console loginの`Sign in with your Console account`(keyless)は選ばない。tokenが設定directoryではなく`~/.config/anthropic`のprofileに入る
+- `~/.config/anthropic`のprofileは、loginを持たない設定directoryでClaude Codeのfallbackになる。r1-harness #175以降のr1hnは`ANTHROPIC_CONFIG_DIR`をaccountの下に固定するので、r1hnが起動するClaude Codeには効かない
+- `ant`はHomebrew caskで入る。`packages.nix`のwrapperが`ANTHROPIC_CONFIG_DIR`を`~/.config/anthropic-cli`にするので、`ant auth login`はClaude Codeのfallbackにならない
+
+## coding loop (`r1hn loop`)
+
+OpenCodeやpiを、r1hnのmodel gatewayだけをproviderとして起動する。modelは名前(`opus`、`deepseek-flash`、`auto`)で選び、providerとaccountはr1hnが選ぶ。r1-harness #178以降のr1hnで使える。詳細は https://github.com/r1cA18/r1-harness/blob/main/docs/r1hn-gateway.md 。
+
+1. gatewayが使うaccountを、鍵の参照付きで登録する。鍵そのものは書かない
+
+   ```
+   r1hn account add deepseek-key --provider deepseek --group <group> \
+     --config-dir ~/.local/state/r1hn/accounts/deepseek-key --billing metered \
+     --key file:~/.config/r1hn/keys/deepseek
+   ```
+
+   - 参照は`env:NAME`、`file:PATH`(mode 0600)、`op://vault/item/field`
+   - 鍵を持つaccountはgateway専用で、`r1hn run`やr1hndのsessionは使わない
+
+2. repositoryで起動する: `r1hn loop pi --group <group>`、`r1hn loop opencode --group <group> --model deepseek-flash`
+   - `--`の後ろはloopへ渡る
+   - sessionはr1hndに記録され、`r1hn session list`に出る
+3. `[routing] metered = "off"`(既定)の間、`auto`は従量課金のkeyだけが提供するmodelを選ばない。modelを名前で指定するか、`routing.toml`で`metered`を変える
+
 ## 台帳の場所
 
 台帳はdotfilesに置かない。account名やmail addressをこのrepositoryへ書かない。
