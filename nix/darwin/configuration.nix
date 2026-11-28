@@ -52,6 +52,7 @@
     # cleanup stays "none": removing an entry only stops managing the app,
     # so apps removed by hand are dropped here without uninstalling anything.
     taps = [
+      "anthropics/tap"
       {
         name = "r1cA18/orca";
         clone_target = "https://github.com/r1cA18/orca.git";
@@ -63,6 +64,7 @@
       "affinity"
       "alt-tab"
       "amical"
+      "anthropics/tap/ant"
       "aqua-voice"
       "aside"
       "nikitabobko/tap/aerospace"
