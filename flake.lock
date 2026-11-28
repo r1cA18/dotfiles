@@ -275,13 +275,13 @@
         "rev": "0394104795c8b89a53ff01a07fc704ee09fca263",
         "revCount": 560,
         "type": "git",
-        "url": "https://github.com/r1cA18/harness-core.git"
+        "url": "https://github.com/r1cA18/r1-harness.git"
       },
       "original": {
         "ref": "main",
         "rev": "0394104795c8b89a53ff01a07fc704ee09fca263",
         "type": "git",
-        "url": "https://github.com/r1cA18/harness-core.git"
+        "url": "https://github.com/r1cA18/r1-harness.git"
       }
     },
     "root": {
