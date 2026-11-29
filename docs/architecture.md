@@ -30,6 +30,7 @@ dotfiles/
 │   │   ├── configurations.nix # host構成とHome Managerの組み立て
 │   │   ├── development.nix   # formatter・checks・devShell共通定義
 │   │   └── apps.nix          # formatterとLinux server workflow
+│   ├── ci/r1hn-stub/         # CIでprivateなr1hn inputの代わりに使うstand-in
 │   ├── darwin/               # macOS専用 (nix-darwin)
 │   │   └── configuration.nix # システム設定、Homebrew管理
 │   │

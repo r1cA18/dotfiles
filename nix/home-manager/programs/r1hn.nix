@@ -6,9 +6,10 @@
   ...
 }:
 {
-  # r1hn comes from a private flake input (see flake.nix). Flake inputs are
-  # fetched only when read, so a host with this switch off never needs access
-  # to that repository. CI stays off; homelab turns it on in r1hnd-service.nix.
+  # r1hn comes from a private flake input (see flake.nix). This switch decides
+  # whether the r1hn packages are installed; the input is read on every host
+  # anyway, by the capabilities module. macOS has it on by default and
+  # r1hnd-service.nix turns it on wherever r1hnd runs.
   options.dotfiles.r1hn.enable = lib.mkOption {
     type = lib.types.bool;
     default = pkgs.stdenv.hostPlatform.isDarwin;

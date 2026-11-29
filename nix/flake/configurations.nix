@@ -44,9 +44,8 @@ let
               imports = [
                 agent-skills-nix.homeManagerModules.default
                 nix-index-database.homeModules.nix-index
-                # Option types and projection of the capability catalog. From
-                # the private r1hn input, so only hosts that use r1hn import it
-                # (CI never fetches it); see programs/capabilities.nix.
+                # Option types and projection of the capability catalog, from
+                # the private r1hn input; see programs/capabilities.nix.
                 inputs.r1hn.homeManagerModules.capabilities
                 (import ../home-manager/home.nix)
                 # The Mac is an r1hn worker like homelab: r1hnd and r1 code

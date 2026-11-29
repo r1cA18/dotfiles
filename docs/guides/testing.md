@@ -9,7 +9,7 @@ tags: [testing, ci]
 
 ## 普段の検証
 
-完了の基準は`scripts/check full`が0で終わること。local gateが正であり、GitHub Actionsは課金が止まっている間は手動実行(`workflow_dispatch`)のみ(local gate is authoritative; Actions are manual-only while billing is off)。mainのrulesetは必須checkを持たない。formatter(Nixのsandboxで検査し書き換えない)、statix・deadnix・shellcheck、文書の参照先、unit testを順に実行する。編集したfileだけを見る`scripts/check fast <file>...`はagent hookが呼ぶ。契約は[repoの検査](repo-checks.md)を参照する。
+完了の基準は`scripts/check full`が0で終わること。local gateが正であり、GitHub Actionsは課金が止まっている間は手動実行(`workflow_dispatch`)のみ(local gate is authoritative; Actions are manual-only while billing is off)。mainのrulesetは必須checkを持たない。formatter(Nixのsandboxで検査し書き換えない)、実行中の機械と同じsystemのhost構成の評価(`nix eval`で`drvPath`を取るだけでbuildしない。r1hnを取得できない環境(CI)では`nix/ci/r1hn-stub`で代える)、statix・deadnix・shellcheck、文書の参照先、unit testを順に実行する。編集したfileだけを見る`scripts/check fast <file>...`はagent hookが呼ぶ。契約は[repoの検査](repo-checks.md)を参照する。
 
 ```bash
 bash scripts/test.sh
