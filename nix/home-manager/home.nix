@@ -8,6 +8,7 @@
     ./programs/nh.nix
     ./programs/dot.nix
     ./programs/developer-cleanup.nix
+    ./programs/cargo.nix
     ./programs/git.nix
     ./programs/ssh.nix
     ./programs/zsh.nix
