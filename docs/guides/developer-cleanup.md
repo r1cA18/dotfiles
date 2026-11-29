@@ -14,7 +14,7 @@ CPUはNice 10で低優先度にする。I/Oは標準設定にする。
 
 | 対象                           | 処理                                                                                                                   |
 | ------------------------------ | ---------------------------------------------------------------------------------------------------------------------- |
-| Rust `target`                  | 通常7日保持。空き100GiB未満では3日以上未更新の非稼働生成物を掃除して空き150GiBを目指す                                 |
+| Rust `target`                  | merged PRのprojectは1日保持。通常7日保持。空き100GiB未満では3日以上未更新の非稼働生成物を掃除して空き150GiBを目指す    |
 | `node_modules` `.next` `.venv` | 日次。14日保持。空き100GiB未満では7日。条件は下記                                                                      |
 | Xcode DerivedData              | 日次。`~/Library/Developer/Xcode/DerivedData`の項目ごとに14日保持。MobileAndonは対象外                                 |
 | Nix user profile               | 日次。最低5世代と30日以内の世代を保持。store GCとdirenv root削除は行わない                                             |
@@ -25,11 +25,40 @@ CPUはNice 10で低優先度にする。I/Oは標準設定にする。
 | Docker dangling images         | 日次。作成から30日以上のdangling imageを整理                                                                           |
 | Git clone・worktree            | 日次の読み取り専用report。checkoutとbranchは削除しない                                                                 |
 
-Rustの探索範囲は`~/Develop`と`~/Workspaces`。
+Rust `target`と依存の生成物の探索範囲は`~/Develop`・`~/Workspaces`・`~/orca/workspaces`とagentのscratchpad`/private/tmp/claude-<uid>`。
+scratchpadのcloneはclone reportに含めない。
 project内の`.local`と`.device-lab`は永続データとiOS検証結果のため探索しない。
 隣接する`Cargo.toml`と`.rustc_info.json`および正しいsignatureの`CACHEDIR.TAG`が必要。
-配下の全ファイルとディレクトリのmtimeとctimeが保持期間より古い場合だけ候補にする。
+`CACHEDIR.TAG`が存在しない場合はprofile directoryにCargoの`.fingerprint`があれば対象にする。不正なsignatureのtagは対象外。
+配下の全ファイルとディレクトリのmtimeとctimeが保持期間より古くbuild単位の読み取り記録も保持期間より古い場合だけ候補にする。
+fingerprintのファイルは読み取り検出のためにatimeを変更するのでmtimeだけで判定する。
 symlinkを含む生成物とGit追跡済みの生成物および状態を確認できないprojectは残す。
+
+## 使用中のtargetの部分回収
+
+target全体が新しくても内部に古いbuild単位が溜まる。
+featureやtest・example・`-p`の違いでCrateごとに別の出力が作られCargoは古い出力を消さない。
+macOSのunpacked debug情報では作業中のcrateのcodegen単位ごとの`.o`も残る。
+
+APFSはatimeがmtimeより古い場合だけatimeを更新する。一度読まれたファイルはその後の読み取りを記録しない。
+そのためfingerprintのファイルのatimeをmtimeの1秒前へ戻してから次の確認でatimeがmtime以上なら読まれたと判断する。
+Cargoは変更のないbuildでもfingerprintを読むためbuild単位ごとの最終利用が分かる。
+初めて見た単位は読み取り履歴なしとして扱い観測開始から3日は削除しない。
+観測結果は`units.json`にtargetと単位ごとの初回観測時刻と最終読み取り時刻として保存する。
+
+確認と削除はtarget内の各profileの`.cargo-lock`を排他lockできたときだけ行う。Cargoはbuild中このlockを保持する。
+lockを取れないtargetはbuild中として飛ばし前回までの記録を残す。
+3日以上読まれていない単位のfingerprint・`build`・`deps`と`examples`の同じhashの出力を削除する。
+merged PRのprojectは1日。3日以上書き込みのない`incremental`のsessionも削除する。
+fingerprintから先に削除し中断しても次のbuildで作り直される状態を保つ。
+target全体の削除でもlockを保持したままrenameする。
+回収量は他のpathとhardlinkを共有しないファイルだけを数える。summaryに`pruned_units`と`pruned_bytes`を残す。
+過去の中断で残った`.developer-cleanup-*`は削除せず`leftover_bytes`とログで知らせる。
+
+PRのmergeで作業が終わったprojectは1日以上未更新のtargetを日次と圧迫時の毎時処理で回収する。
+条件はcheckoutがcleanでbranchが既定branch以外であり`gh`のmerged PRの`headRefOid`がHEADと一致すること。
+merge後に追加commitや未commitの変更がある場合は通常の保持条件に戻す。
+`gh`の認証失敗やnetwork失敗も通常の保持条件として扱う。使用中確認やrename後の再確認は共通。
 最終アクセス日時ではないため更新のない生成物を最近使った場合は再buildが必要になる可能性がある。
 
 ## 依存とframeworkの生成物
@@ -186,12 +215,37 @@ journalctl --user -u developer-cleanup.service         # homelab
 | `repo-report.json`       | 最後の日次処理で確認したcloneとworktreeの状態              |
 | `inventory-report.json`  | 最後に`--inventory-only`で再確認した既知cloneの状態        |
 | `inventory-summary.json` | 最後の台帳更新結果                                         |
+| `simulators.json`        | 未使用のsimulatorを最初に観測した時刻                      |
+| `units.json`             | build単位の初回観測と最終読み取りの時刻                    |
+| `merged.json`            | merged PRの確認結果。mergeなしは6時間で再確認              |
 | `launchd-error.log`      | launchd側の起動エラー。macOSのみ                           |
 
 候補数と掃除数はRust target・依存とframeworkの生成物・DerivedDataの合計件数。uv・pnpm・Cargo home・Nix・Dockerの実行結果はログに残す。
 空き容量の前後差には同時に動く他processの増減も含まれる。
 削除できない対象があっても他の対象を続ける。ツールの失敗があれば終了コード1になる。
 容量不足が続く場合は1日1回までmacOS通知を要求する。実際の表示はOSの通知設定に依存する。Linuxでは通知しない。
+
+## build負荷の記録
+
+日次と毎時の各処理は開始時にbuild負荷を記録する。空き容量が十分で監視処理がすぐ終わる場合も記録する。
+summaryの`build_load`にload average・稼働中のcargo数・rustc数を保存する。
+並列buildの制限や共有cacheを導入した前後の比較に使う。
+Cargoのtest binaryが2時間以上動き続けている場合は`STALE`としてログとsummaryに残す。
+停止は行わない。hangの判断と停止は所有者かagentが行う。
+取得に失敗しても掃除は続け失敗数には数えない。
+
+## simulatorの停止
+
+日次と毎時の各処理は起動中のsimulatorを確認しsummaryの`simulators`に起動数と停止数を残す。
+`xcodebuild`や`simctl`などのprocessの引数にUDIDがあるsimulatorを使用中として扱う。UDIDの大文字小文字は区別しない。
+simulator内のapp・`launchd_sim`・CoreSimulatorとsimulator runtimeの常駐processは使用中に数えない。
+未使用の観測が2時間続いたsimulatorを`xcrun simctl shutdown`で停止する。端末とデータは削除しない。
+未使用の開始時刻は`simulators.json`に保存し使用を観測すると消す。
+Xcodeの画面・UDIDを指定しないsimulator向け`xcodebuild`・`simctl`の`booted`指定がある場合は判定できないため停止せず未使用時間も数え直す。
+1台の停止に失敗しても他の端末の処理を続ける。Xcodeのない環境では確認しない。
+確認は毎時の処理で行うため1時間未満の間隔で断続的に使う端末は未使用と判定される場合がある。
+MobileAndonを含む名前の端末は停止しない。
+Simulator.appで人が操作しているだけの端末は使用中として検出できない。
 
 ## 個別適用と検証
 
@@ -211,4 +265,8 @@ PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -p test_develope
 現在のCargoは並行build中でもcleanを開始するためlock待ちによる保護には依存しない。
 一時projectでclean直前に新しいCargo buildを開始し新しいbinaryが残ることを実証した。
 
+build負荷はcargoとrustcの計数と長時間test binaryの判定および取得失敗時の継続を回帰testで確認する。
+部分回収は繰り返し読まれた単位の検出・未読単位だけの削除・初回観測の保護・dry-run・build中のlockによる見送りと記録の保持・hardlinkの回収量・3日の保持・tagなしtargetの判定を回帰testで確認する。
+実機で`cargo build`中に`.cargo-lock`を取得できないことを確認した。
+simulatorは2時間の未使用判定・使用による再計測・dry-run・Xcode起動時とUDIDなし`xcodebuild`での停止見送り・MobileAndonの保護を回帰testで確認する。
 容量不足時の3日保持と150GiB到達時の停止は回帰testで検証した。実環境を意図的に100GiB未満にする検証は行っていない。
