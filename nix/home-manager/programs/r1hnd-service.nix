@@ -57,7 +57,7 @@ let
   # host through Syncthing, so one worker writes it: the primary (homelab)
   # runs the Times and tasks watcher, the assistant and the jobs; every other
   # host is a coding worker that runs sessions only and refuses the vault's
-  # routes (`[worker] role`, see harness-core docs/r1hn-workers.md).
+  # routes (`[worker] role`, see r1-harness docs/r1hn-workers.md).
   primary = cfg.role == "primary";
   managedSettings = {
     worker.role = cfg.role;

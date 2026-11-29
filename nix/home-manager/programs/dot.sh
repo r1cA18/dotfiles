@@ -9,7 +9,8 @@ usage() {
   cat <<'EOF'
 Usage: dot <command> [args]
 
-  apply             Build and activate this host's configuration
+  apply [--force]   Build and activate this host's configuration; refused
+                    when the checkout is behind origin/main unless --force
   build             Build this host's configuration without activating it
   rollback          Switch back to the previous generation (macOS only)
   generations       List generations
@@ -199,6 +200,39 @@ cmd_worktrees() {
   done
 }
 
+# Refuse to activate a checkout that is behind origin/main, unless --force:
+# building an old branch rolls the whole system back. A branch ahead of main
+# (work not merged yet) is fine; a directory that is not a Git checkout is
+# not checked. origin/main is fetched first; offline, the last fetch counts.
+check_source() {
+  git -C "$flake" rev-parse --git-dir >/dev/null 2>&1 || return 0
+  git -C "$flake" fetch --quiet origin main 2>/dev/null ||
+    echo "dot: cannot fetch origin/main; comparing with the last fetch" >&2
+  git -C "$flake" rev-parse --verify --quiet origin/main >/dev/null || return 0
+  local behind
+  behind=$(git -C "$flake" rev-list --count HEAD..origin/main)
+  if [ "$behind" -gt 0 ]; then
+    echo "dot: $flake ($(git -C "$flake" rev-parse --abbrev-ref HEAD)) is $behind commits behind origin/main." >&2
+    echo "dot: update it, point DOTFILES_DIR at an up-to-date checkout, or pass --force." >&2
+    return 1
+  fi
+}
+
+# Split --force off the arguments: `force` says whether it was given, `args`
+# holds the rest for the command.
+split_force() {
+  force=0
+  args=()
+  local arg
+  for arg in "$@"; do
+    if [ "$arg" = --force ]; then
+      force=1
+    else
+      args+=("$arg")
+    fi
+  done
+}
+
 cmd_server() {
   local action="${1-}"
   case "$action" in
@@ -209,6 +243,11 @@ cmd_server() {
     ;;
   esac
   shift
+  if [ "$action" = apply ]; then
+    split_force "$@"
+    set -- ${args[@]+"${args[@]}"}
+    if [ "$force" = 0 ]; then check_source || return 1; fi
+  fi
   nix run "$flake#server-$action" -- "$@"
 }
 
@@ -219,6 +258,9 @@ fi
 
 case "$command" in
 apply)
+  split_force "$@"
+  set -- ${args[@]+"${args[@]}"}
+  if [ "$force" = 0 ]; then check_source || exit 1; fi
   if [ "$dot_kind" = darwin ]; then
     nh darwin switch "$flake" -H "$dot_target" "$@"
   else

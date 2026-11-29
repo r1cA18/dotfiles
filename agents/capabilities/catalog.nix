@@ -2,7 +2,7 @@
 # can use, one attrset per entry. r1hn projects it into every client (Claude
 # Code, Codex, agy) and every account directory; see docs/agent-platforms.md.
 #
-# Fields (types: harness-core nix/capabilities.nix):
+# Fields (types: r1-harness nix/capabilities.nix):
 #   kind     skill | mcp | plugin | tool
 #   tier     baseline (everywhere) | catalog (listed, suggested, enabled per
 #            project) | off (listed only). The owner overrides it without a

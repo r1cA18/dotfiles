@@ -28,7 +28,11 @@
         # Devin's runtime (`devin acp`), the vendor binary pinned by the harness.
         harness.devin
         # pi runs metered accounts only (API keys), never a subscription.
+        # It is also a coding loop on r1hn's model gateway (`r1hn loop pi`).
         pkgs.pi-coding-agent
+        # OpenCode, the main coding loop on the model gateway
+        # (`r1hn loop opencode`). nixpkgs builds it from source.
+        pkgs.opencode
       ];
   };
 }

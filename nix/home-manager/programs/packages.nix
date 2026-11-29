@@ -159,6 +159,17 @@ let
     '';
   };
 
+  # ant (Claude Platform CLI) は Homebrew cask で入れ、login は Claude Code と
+  # 分ける。Claude Code は ~/.config/anthropic の profile を、自分の login が
+  # 無い config dir の fallback として黙って使い API 課金にするため。
+  antCli = pkgs.writeShellApplication {
+    name = "ant";
+    text = ''
+      export ANTHROPIC_CONFIG_DIR="''${ANTHROPIC_CONFIG_DIR:-''${XDG_CONFIG_HOME:-$HOME/.config}/anthropic-cli}"
+      exec /opt/homebrew/bin/ant "$@"
+    '';
+  };
+
   # 共通パッケージ (両OS)
   commonPackages =
     with pkgs;
@@ -205,6 +216,7 @@ let
     ];
 
   darwinCliPackages = with pkgs; [
+    antCli
     # dsh; started through `r1hn run --runtime dsh`
     deepseek-harness
     fastlane
