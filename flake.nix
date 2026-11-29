@@ -94,7 +94,7 @@
     # person to approve each use (homelab). Only the hosts that use r1hn read
     # this input (the r1hn package, the r1hnd service and the capabilities
     # Home Manager module), so CI never fetches it.
-    r1hn.url = "git+https://github.com/r1cA18/r1-harness.git?ref=main&rev=c1f6c7a1bee39bc096d08a233fcb4d1308911b58";
+    r1hn.url = "git+https://github.com/r1cA18/r1-harness.git?ref=main&rev=48357c8f617d0dc4250bc8697b006b6136336a3e";
     r1hn.inputs.nixpkgs.follows = "nixpkgs";
   };
 
