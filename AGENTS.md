@@ -30,6 +30,15 @@ Codexは当面サブエージェントを使わない。探索・実装・review
 - `Codex` では `.codex/agents/`、`Claude Code` では `claude/agents/` を使う
 - 共通化したい skill は `agents/skills/` を source of truth にする
 
+## 移行途中と保管用のfile
+
+どれもhostの構成からは読まれない。ownerの指示なしに本番の構成へ戻したり消したりしない。
+
+- `nvim-next/`: LazyVimを使わないNeovim設定の試用版。Nixは読まず`~/.config/nvim-next`への手動symlinkで使う。`nvim/`へ採用するか消すかはownerが決める。それまで`nvim/`の変更をここへ写さない
+- `experiments/`: 本番に入る前の検証用code。`scripts/check`のunit testとCIの対象外。採用するときは正しい場所へ移し、testを`scripts/test.sh`に足す
+- `archive/`: 置き換えられた機構の保管場所。参照用で、直したり新しく読み込んだりしない。役目を終えたら消してよい
+- `nix/home-manager/hosts/olympus-legacy.nix`: homelabでは2026-11-15から`dotfiles.olympus.legacyUnits.enable = false`で止めている。2026-12-15以降に、旧unitへ戻す必要がないことを確かめてからfileとhomelab.nixのimportと設定を消す
+
 ## 概要
 
 macOS/Linux用のdotfiles。Nix (nix-darwin + home-manager) で管理。
