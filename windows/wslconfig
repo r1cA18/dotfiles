@@ -1,0 +1,7 @@
+# Copied to %USERPROFILE%\.wslconfig by windows/setup.ps1.
+# Takes effect after `wsl --shutdown`. Memory keeps the default cap of half the RAM.
+[experimental]
+# Return memory the Linux page cache no longer needs to Windows, for games.
+autoMemoryReclaim=gradual
+# Shrink the virtual disk when files inside it are deleted.
+sparseVhd=true
