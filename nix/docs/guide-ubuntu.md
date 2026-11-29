@@ -307,4 +307,4 @@ nix store gc
 
 ### WSL2 での利用
 
-現在のLinux profileはUbuntu homelab専用。WSL2は別profileを追加してから利用する。
+WSL2はhomelabと別のprofile`r1ca18@rwc`を使う。手順は[Windows PCガイド](../../docs/guides/windows.md)を参照。
