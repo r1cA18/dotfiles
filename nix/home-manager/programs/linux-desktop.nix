@@ -1,8 +1,5 @@
-{ pkgs, lib, ... }:
-let
-  inherit (pkgs.stdenv.hostPlatform) isLinux;
-in
-lib.mkIf isLinux {
+# Imported from profiles/linux.nix only.
+{
   # 非NixOS (Ubuntu) で home-manager を standalone 運用するための定番設定。
   # XDG_DATA_DIRS 等に Nix profile を注入し、man / シェル補完 /
   # デスクトップ統合 (.desktop, アイコン) を OS 側に認識させる。

@@ -21,18 +21,13 @@
     ./programs/capabilities.nix
     ./programs/model-profiles.nix
     ./programs/antigravity.nix
-    ./programs/aside.nix
     ./programs/r1hn.nix
     ./programs/devin.nix
     ./programs/claude-code.nix
     ./programs/codex.nix
     ./programs/nix-index.nix
     ./programs/ghostty.nix
-    ./programs/aerospace.nix
-    ./programs/linux-desktop.nix
-    ./programs/karabiner.nix
     ./programs/zed.nix
-    ./programs/r1-chat-backup.nix
   ];
 
   home = {
