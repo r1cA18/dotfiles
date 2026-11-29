@@ -91,9 +91,10 @@
     # r1hn: account groups and the harness endpoint. Private repository, fetched
     # over HTTPS with git's credential helper (gh) and pinned to a commit of
     # main. HTTPS works on hosts whose SSH agent needs a
-    # person to approve each use (homelab). Only the hosts that use r1hn read
-    # this input (the r1hn package, the r1hnd service and the capabilities
-    # Home Manager module), so CI never fetches it.
+    # person to approve each use (homelab). Every host configuration reads it
+    # (the capabilities Home Manager module, the r1hn package and the r1hnd
+    # service). Where it cannot be fetched, as in CI, `scripts/check full`
+    # evaluates the hosts with the stand-in nix/ci/r1hn-stub instead.
     r1hn.url = "git+https://github.com/r1cA18/r1-harness.git?ref=main&rev=48357c8f617d0dc4250bc8697b006b6136336a3e";
     r1hn.inputs.nixpkgs.follows = "nixpkgs";
   };

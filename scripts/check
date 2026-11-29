@@ -5,7 +5,9 @@
 #   scripts/check changed [base]   lint the files changed since base (default
 #                                  HEAD), untracked files included, and run the
 #                                  unit tests
-#   scripts/check full             everything; CI runs this
+#   scripts/check full             everything; CI runs this. It also evaluates
+#                                  the host configurations of this system
+#                                  (drvPath only, nothing is built)
 #
 # "Done" means `scripts/check full` ends with status 0. Nothing here rewrites
 # files: formatting is checked in the Nix sandbox, which sees tracked files only.
@@ -50,6 +52,20 @@ lint_files() {
 
 step() { echo "check: $*" >&2; }
 
+# Evaluate the derivation of every darwin and Home Manager configuration whose
+# system is $1, without building it. r1hn is a private input: where it cannot
+# be fetched (CI), the stand-in nix/ci/r1hn-stub replaces it.
+eval_hosts() {
+  local system=$1 args=(--no-write-lock-file --option warn-dirty false) pick
+  if ! GIT_TERMINAL_PROMPT=0 nix flake archive --dry-run "${args[@]}" . >/dev/null 2>&1; then
+    echo "check: r1hn cannot be fetched here; evaluating with nix/ci/r1hn-stub" >&2
+    args+=(--override-input r1hn "path:$root/nix/ci/r1hn-stub")
+  fi
+  pick='cs: builtins.mapAttrs (_: c: c.ATTR) (builtins.removeAttrs cs (builtins.filter (n: cs.${n}.pkgs.stdenv.hostPlatform.system != "'"$system"'") (builtins.attrNames cs)))'
+  nix eval --json "${args[@]}" .#darwinConfigurations --apply "${pick/ATTR/system.drvPath}" &&
+    nix eval --json "${args[@]}" .#homeConfigurations --apply "${pick/ATTR/activationPackage.drvPath}"
+}
+
 mode=${1:-}
 if [ $# -gt 0 ]; then
   shift
@@ -80,6 +96,8 @@ full)
   step "formatting (treefmt in the Nix sandbox)"
   system=$(nix eval --raw --impure --expr builtins.currentSystem)
   nix build --no-link ".#checks.$system.formatting" || status=1
+  step "evaluate the $system host configurations"
+  eval_hosts "$system" || status=1
   step "lint tracked files"
   files=()
   while IFS= read -r file; do files+=("$file"); done < <(git ls-files)

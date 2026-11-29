@@ -1,6 +1,6 @@
 # The capability catalog (agents/capabilities/catalog.nix) on this host.
 #
-# Where the r1hn Home Manager module is imported (macOS, see
+# Where the r1hn Home Manager module is imported (every host, see
 # nix/flake/configurations.nix) and r1hn is enabled, r1hn projects the
 # catalog into every client and account directory. Elsewhere this module
 # does the part Home Manager can do alone: the baseline tools on PATH and the
