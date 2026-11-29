@@ -17,6 +17,29 @@ let
       statix.enable = true;
     };
   };
+  # Lint the shell scripts and the playbook of one Ansible-managed host layer.
+  ansibleCheck =
+    {
+      name,
+      scripts,
+      playbook,
+    }:
+    pkgs.runCommand "${name}-check"
+      {
+        nativeBuildInputs = [
+          pkgs.ansible
+          pkgs.ansible-lint
+          pkgs.shellcheck
+        ];
+      }
+      ''
+        export HOME="$TMPDIR"
+        shellcheck ${scripts}/*.sh
+        cd ${playbook}
+        ansible-playbook --syntax-check -i inventory.yml playbook.yml
+        ansible-lint --offline playbook.yml
+        touch "$out"
+      '';
 in
 {
   formatter = treefmt.config.build.wrapper;
@@ -25,23 +48,16 @@ in
     pre-commit = hooks;
   }
   // pkgs.lib.optionalAttrs (system == "x86_64-linux") {
-    server =
-      pkgs.runCommand "server-check"
-        {
-          nativeBuildInputs = [
-            pkgs.ansible
-            pkgs.ansible-lint
-            pkgs.shellcheck
-          ];
-        }
-        ''
-          export HOME="$TMPDIR"
-          shellcheck ${../../server/scripts}/*.sh
-          cd ${../../server/ansible}
-          ansible-playbook --syntax-check -i inventory.yml playbook.yml
-          ansible-lint --offline playbook.yml
-          touch "$out"
-        '';
+    server = ansibleCheck {
+      name = "server";
+      scripts = ../../server/scripts;
+      playbook = ../../server/ansible;
+    };
+    wsl = ansibleCheck {
+      name = "wsl";
+      scripts = ../../windows/wsl;
+      playbook = ../../windows/wsl;
+    };
   };
   devShells.default = pkgs.mkShell {
     inherit (hooks) shellHook;

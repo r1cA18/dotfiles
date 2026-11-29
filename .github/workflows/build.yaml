@@ -19,3 +19,5 @@ jobs:
       # stand-in. The result checks the build, not what homelab applies.
       - name: Build Linux home config
         run: nix build --no-write-lock-file --override-input r1hn path:./nix/ci/r1hn-stub .#homeConfigurations.\"r1ca18@homelab\".activationPackage
+      - name: Build WSL home config
+        run: nix build .#homeConfigurations.\"r1ca18@rwc\".activationPackage
