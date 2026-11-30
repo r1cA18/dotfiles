@@ -149,6 +149,16 @@ macOSとhomelab(r1hnd)では`r1hn`が投影する。activationと各起動前(`r
 - projectで有効にしたskillはprojectの`.claude/skills/`と`.agents/skills/`へ置き、`.git/info/exclude`に足す。MCPは起動時の引数で渡す
 - `r1hn capability doctor`がcatalog外の項目とずれを出し、`adopt NAME`がcatalogへ貼るattrsetを出す
 
+### 追加と削除
+
+- 新しいMCPとskillは`r1hn capability add ID`で`agents/capabilities/adopted/`に1 entryを1 fileで書き、`dr`で反映する
+  - MCP: `--command CMD --arg A --env NAME=op://...`または`--url URL`
+  - skill: `--skill DIR`。`agents/skills/`の外にあれば、そこへidの名前でcopyする
+  - 範囲: `--tier`と`--client`と`--tag`で決める。既定は`catalog`で全client
+- `r1hn capability remove ID`がそのfileを消す。`catalog.nix`に書いたentryはそこで直す
+- on/offは`r1hn capability enable|disable ID`で、rebuildは要らない
+- `--dotfiles DIR`の既定は`$DOTFILES_DIR`、無ければ`~/dotfiles`
+
 `r1hn`のないhostでは`agent-skills.nix`がbaselineのskillを、`programs/capabilities.nix`がbaselineのtoolとMCPとpluginを既定dirへ入れる。
 
 ### 更新
