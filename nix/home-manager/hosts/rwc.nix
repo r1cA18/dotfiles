@@ -2,7 +2,10 @@
 # windows/wsl/playbook.yml and Windows itself in windows/.
 { lib, ... }:
 {
-  imports = [ ../home.nix ];
+  imports = [
+    ../home.nix
+    ../profiles/linux.nix
+  ];
 
   # No 1Password here: SSH and git signing use the agent forwarded from RMB
   # (ForwardAgent for rwc-wsl in programs/ssh.nix). Keep a forwarded socket
