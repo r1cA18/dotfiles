@@ -35,8 +35,10 @@ dotfiles/
 │   │   └── configuration.nix # システム設定、Homebrew管理
 │   │
 │   ├── home-manager/         # ユーザー設定
-│   │   ├── home.nix          # home-managerエントリポイント
-│   │   ├── hosts/            # host固有profile
+│   │   ├── home.nix          # 全hostで共有するmodule
+│   │   ├── profiles/         # OS専用moduleの一覧 (darwin.nix・linux.nix)
+│   │   ├── hosts/            # host固有profile。home.nixとOSのprofileを読む
+│   │   │   ├── rmb.nix       # Mac (RMB)
 │   │   │   ├── homelab.nix   # Ubuntu homelabとSyncthing folder
 │   │   │   └── olympus-legacy.nix # r1hn jobsへ移行中のOlympus unit
 │   │   └── programs/         # 各プログラムの設定
@@ -126,8 +128,8 @@ Claude・Codex・dshのaccountは自作の基盤CLI `r1hn`で管理する。
 詳細は[r1hnガイド](guides/r1hn.md)を参照。
 
 flake input `r1hn`はprivate repositoryをHTTPSとgitのcredential helper(gh)で取得する。
-flake inputは参照されたときだけ取得されるので、`dotfiles.r1hn.enable`が偽のhost(CI)は認証なしで評価とbuildができる。
-privateなinputを読むmoduleを増やす場合も同じswitchの内側に置く。
+どのhostの構成もcapabilities moduleを通してこのinputを読む。取得できない環境(CI)では`scripts/check full`が`nix/ci/r1hn-stub`で置き換えて評価する。
+privateなinputから新しいoutputを読む場合はstubにも同じ名前のoutputを足す。
 dshは`nix/pkgs/deepseek-harness/`のcustom packageでmacOSに入れる。
 Linuxでは`r1hnd-service.nix`がhomelabに入れる。
 
@@ -368,6 +370,9 @@ Codex では Claude の Markdown agent 定義はそのまま使えない。role 
 **編集:** `nix/darwin/configuration.nix` の `system.defaults`
 
 ## OS分岐パターン
+
+片方のOSにしかないmodule(Mac専用のapp・launchd agent、Linuxのdesktop統合など)は`home.nix`に入れず、`nix/home-manager/profiles/darwin.nix`か`profiles/linux.nix`に入れる。各host fileは`home.nix`と自分のOSのprofileを読む。
+値が少し違うだけのもの(fontやpath)は共有moduleの中で分岐する。
 
 ```nix
 { pkgs, lib, ... }:

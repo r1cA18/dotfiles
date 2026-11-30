@@ -13,6 +13,8 @@ let
     {
       hostname,
       username,
+      # Home Manager module of the host, nix/home-manager/hosts/<host>.nix
+      hostModule,
       system ? "aarch64-darwin",
     }:
     nix-darwin.lib.darwinSystem {
@@ -47,11 +49,7 @@ let
                 # Option types and projection of the capability catalog, from
                 # the private r1hn input; see programs/capabilities.nix.
                 inputs.r1hn.homeManagerModules.capabilities
-                (import ../home-manager/home.nix)
-                # The Mac is an r1hn worker like homelab: r1hnd and r1 code
-                # as launchd agents. A coding worker (the default role):
-                # sessions only, never a writer of the vault.
-                ../home-manager/programs/r1hnd-service.nix
+                hostModule
               ];
             };
           };
@@ -66,6 +64,7 @@ in
     RMB = mkDarwinConfig {
       hostname = "RMB";
       username = "r1ca18";
+      hostModule = ../home-manager/hosts/rmb.nix;
     };
   };
 

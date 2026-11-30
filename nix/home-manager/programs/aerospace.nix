@@ -1,6 +1,6 @@
-{ pkgs, lib, ... }:
-{
-  config = lib.mkIf pkgs.stdenv.hostPlatform.isDarwin {
+_: {
+  # Imported from profiles/darwin.nix only.
+  config = {
     xdg.configFile."aerospace/aerospace.toml".text = ''
       config-version = 2
       start-at-login = true

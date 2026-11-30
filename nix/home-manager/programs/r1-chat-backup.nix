@@ -70,7 +70,8 @@ let
     '';
   };
 in
-lib.mkIf pkgs.stdenv.isDarwin {
+# Imported from profiles/darwin.nix only.
+{
   home.packages = [ pull ];
 
   home.activation.prepareR1ChatBackupPullState = lib.hm.dag.entryAfter [ "writeBoundary" ] ''

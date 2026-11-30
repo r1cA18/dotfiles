@@ -11,7 +11,8 @@ let
   asideBin = "${config.home.homeDirectory}/.local/bin/aside";
 in
 {
-  config = lib.mkIf pkgs.stdenv.hostPlatform.isDarwin {
+  # Imported from profiles/darwin.nix only.
+  config = {
     home.activation.installAsideCli = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
       if [ ! -x ${lib.escapeShellArg asideBin} ]; then
         log="$HOME/.local/state/aside/install.log"

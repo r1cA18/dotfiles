@@ -45,6 +45,7 @@ in
 {
   imports = [
     ../home.nix
+    ../profiles/linux.nix
     ../programs/r1hnd-service.nix
     ./olympus-legacy.nix
     ../programs/vault-commit.nix

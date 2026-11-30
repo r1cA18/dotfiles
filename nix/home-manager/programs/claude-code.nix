@@ -1,12 +1,11 @@
 {
   config,
   lib,
-  username,
   pkgs,
   ...
 }:
 let
-  homeDir = if pkgs.stdenv.hostPlatform.isDarwin then "/Users/${username}" else "/home/${username}";
+  homeDir = config.home.homeDirectory;
   dotfilesDir = "${homeDir}/dotfiles";
   sharedAgentInstructions = import ../../lib/agent-instructions.nix { inherit lib pkgs; };
   notificationCommand =
