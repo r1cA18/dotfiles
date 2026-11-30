@@ -33,6 +33,8 @@ let
       "codex"
       "antigravity"
       "dsh"
+      "pi"
+      "opencode"
     ];
   baseline =
     kind: client:
