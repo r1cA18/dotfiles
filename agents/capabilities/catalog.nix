@@ -16,7 +16,8 @@
 # Skills come from programs.agent-skills sources (agent-skills.nix) unless an
 # entry sets source. Skills found there but not listed here are added as
 # tier = "off" so they stay discoverable. Files in ./adopted (written by
-# `r1hn capability adopt NAME --write`) are merged in.
+# `r1hn capability add ID` or `r1hn capability adopt NAME --write`) are
+# merged in.
 #
 # Prefer nixpkgs packages for MCP servers. A pinned npx/uvx command is used
 # only where no package exists and is marked "pinned runner".
