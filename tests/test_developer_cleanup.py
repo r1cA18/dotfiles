@@ -6,6 +6,7 @@ from pathlib import Path
 import subprocess
 import shutil
 import tempfile
+import fcntl
 import time
 import unittest
 from unittest.mock import patch
@@ -175,12 +176,19 @@ class CleanupTests(unittest.TestCase):
         run.assert_not_called()
         with self.clean_context(), patch.object(cleanup, "old_tree", side_effect=[True, False]), \
                 patch.object(cleanup, "run") as run:
-            cleanup.clean_artifact("rust", self.target, True, 0, stats())
+            with self.assertRaises(cleanup.Busy):
+                cleanup.clean_artifact("rust", self.target, True, 0, stats())
+        run.assert_not_called()
+        self.assertTrue((self.target / ".rustc_info.json").exists())
+        with self.clean_context(), patch.object(cleanup, "run") as run:
+            cleanup.clean_artifact("rust", self.target, True, 0, stats(), last_use=10)
         run.assert_not_called()
         with self.clean_context(), patch.object(cleanup.Usage, "read", side_effect=[self.idle, busy]), \
                 patch.object(cleanup, "run") as run:
-            cleanup.clean_artifact("rust", self.target, True, 0, stats())
+            with self.assertRaises(cleanup.Busy):
+                cleanup.clean_artifact("rust", self.target, True, 0, stats())
         run.assert_not_called()
+        self.assertTrue((self.target / ".rustc_info.json").exists())
 
     def test_usage_parses_nul_paths_and_fails_closed_for_unknown_builder_cwd(self):
         opened = b"p42\0ccargo\0\nfcwd\0n" + os.fsencode(self.project) + b"\0\n"
@@ -189,9 +197,13 @@ class CleanupTests(unittest.TestCase):
         with patch.object(cleanup.subprocess, "run", side_effect=[ps, lsof]):
             self.assertTrue(cleanup.Usage.read().busy(self.project))
         lsof.stdout = b"p42\0ccargo\0\nf1\0n/dev/null\0\n"
-        with patch.object(cleanup.subprocess, "run", side_effect=[ps, lsof]):
+        with patch.object(cleanup.subprocess, "run", side_effect=[ps, lsof]), \
+                patch.object(cleanup, "alive", return_value=True):
             with self.assertRaises(cleanup.Busy):
                 cleanup.Usage.read()
+        with patch.object(cleanup.subprocess, "run", side_effect=[ps, lsof]), \
+                patch.object(cleanup, "alive", return_value=False):
+            self.assertFalse(cleanup.Usage.read().busy(self.project), "an exited build is not a blocker")
 
     def test_native_cargo_clean_uses_neutral_cwd_and_both_output_paths(self):
         result = stats()
@@ -217,7 +229,7 @@ class CleanupTests(unittest.TestCase):
 
     def test_activity_after_detach_restores_output_without_clean(self):
         busy = cleanup.Usage({}, {self.project / "src/main.rs"}, {})
-        with self.clean_context(), patch.object(cleanup.Usage, "read", side_effect=[self.idle, self.idle, busy]), \
+        with self.clean_context(), patch.object(cleanup.Usage, "read", side_effect=[self.idle, busy]), \
                 patch.object(cleanup, "run") as run:
             with self.assertRaises(cleanup.Busy):
                 cleanup.clean_artifact("rust", self.target, True, 0, stats())
@@ -255,6 +267,312 @@ class CleanupTests(unittest.TestCase):
         clean.assert_called_once()
         self.assertEqual(clean.call_args.args[3], now - 3 * 86400)
         self.assertEqual(result["skipped"]["free_space_target_reached"], 1)
+
+    def test_build_load_counts_builders_and_reports_only_long_test_binaries(self):
+        listing = "\n".join([
+            "  101    01:02 /nix/store/x-cargo/bin/cargo",
+            "  102    00:10 /nix/store/x-rustc/bin/rustc",
+            "  103    00:11 /nix/store/x-rustc/bin/.rustc-wrapped",
+            "  104 03:00:00 /Users/fixture/project/target/debug/deps/fixture-0123456789abcdef",
+            "  105 1-00:00:00 /Users/fixture/project/target/aarch64-apple-darwin/debug/deps/app-0123456789abcdef",
+            "  106    05:00 /Users/fixture/project/target/debug/deps/fresh-0123456789abcdef",
+            "  107 09:00:00 /Applications/Fixture App.app/Contents/MacOS/Fixture App",
+        ])
+        result = subprocess.CompletedProcess([], 0, listing, "")
+        with patch.object(cleanup.subprocess, "run", return_value=result), \
+                patch.object(cleanup.os, "getloadavg", return_value=(12.345, 8.0, 4.0)):
+            load = cleanup.build_load()
+        self.assertEqual(load["load"], [12.35, 8.0, 4.0])
+        self.assertEqual((load["cargo"], load["rustc"]), (1, 2))
+        self.assertEqual([(test["pid"], test["hours"]) for test in load["stale_tests"]], [(104, 3.0), (105, 24.0)])
+
+    def test_monitor_records_build_load_even_with_enough_space(self):
+        sample = {"load": [1.0, 1.0, 1.0], "cargo": 0, "rustc": 0, "stale_tests": []}
+        with patch.object(cleanup.shutil, "disk_usage", return_value=shutil_usage(120)), \
+                patch.object(cleanup, "build_load", return_value=sample):
+            result = cleanup.cleanup(self.root, True, monitor=True)
+        self.assertEqual(result["build_load"], sample)
+        with patch.object(cleanup.shutil, "disk_usage", return_value=shutil_usage(120)), \
+                patch.object(cleanup, "build_load", side_effect=subprocess.TimeoutExpired("ps", 15)):
+            result = cleanup.cleanup(self.root, True, monitor=True)
+        self.assertNotIn("build_load", result)
+        self.assertEqual(result["failures"], 0)
+
+    def simulator_run(self, booted, processes, now, apply=True):
+        devices = {"devices": {"runtime": [{"udid": udid, "name": name, "state": "Booted"}
+                                           for udid, name in booted.items()]}}
+
+        def fake(command, **kwargs):
+            if command[0] == "/bin/ps":
+                return subprocess.CompletedProcess(command, 0, "\n".join(processes), "")
+            return subprocess.CompletedProcess(command, 0, json.dumps(devices), "")
+
+        result = {"failures": 0}
+        with patch.object(cleanup.subprocess, "run", side_effect=fake), \
+                patch.object(cleanup, "simulators_available", return_value=True), \
+                patch.object(cleanup, "run") as shutdown, \
+                patch.object(cleanup.time, "time", return_value=now):
+            cleanup.reap_simulators(apply, self.root, result)
+        return [call.args[0][-1] for call in shutdown.call_args_list], result
+
+    def test_simulator_shutdown_requires_two_idle_hours_and_keeps_used_devices(self):
+        booted = {"AAAA": "agent-iPhone", "BBBB": "busy-iPhone", "CCCC": "Apple Watch MobileAndon QA"}
+        processes = ["launchd_sim /Users/fixture/Library/Developer/CoreSimulator/Devices/AAAA/data/x.plist",
+                     "/Users/fixture/Library/Developer/CoreSimulator/Devices/AAAA/data/Containers/Bundle/App",
+                     "/Applications/Xcode.app/Contents/Developer/usr/bin/xcodebuild test -destination "
+                     "platform=iOS Simulator,id=BBBB"]
+        now = 1_000_000.0
+        stopped, result = self.simulator_run(booted, processes, now)
+        self.assertEqual(stopped, [])
+        self.assertEqual(result["simulators"], {"booted": 3, "shutdown": 0})
+        stopped, _ = self.simulator_run(booted, processes, now + 3600)
+        self.assertEqual(stopped, [])
+        stopped, result = self.simulator_run(booted, processes, now + 2 * 3600)
+        self.assertEqual(stopped, ["AAAA"])
+        self.assertEqual(result["simulators"]["shutdown"], 1)
+
+    def test_simulator_use_resets_idle_time_and_dry_run_only_plans(self):
+        booted = {"AAAA": "agent-iPhone"}
+        now = 1_000_000.0
+        self.simulator_run(booted, [], now)
+        self.simulator_run(booted, ["/bin/zsh -c xcrun simctl launch AAAA app"], now + 3600)
+        stopped, _ = self.simulator_run(booted, [], now + 2 * 3600)
+        self.assertEqual(stopped, [])
+        stopped, result = self.simulator_run(booted, [], now + 4 * 3600, apply=False)
+        self.assertEqual(stopped, [])
+        self.assertEqual(result["simulators"]["shutdown"], 0)
+
+    def test_simulator_shutdown_fails_closed_for_xcode_and_unnamed_destinations(self):
+        booted = {"AAAA": "agent-iPhone"}
+        now = 1_000_000.0
+        self.simulator_run(booted, [], now)
+        for blocker in ("/Applications/Xcode.app/Contents/MacOS/Xcode",
+                        "/usr/bin/xcodebuild test -destination platform=iOS Simulator,name=iPhone 17"):
+            stopped, _ = self.simulator_run(booted, [blocker], now + 3 * 3600)
+            self.assertEqual(stopped, [])
+        stopped, _ = self.simulator_run(booted, ["/usr/bin/xcodebuild build -destination "
+                                                 "generic/platform=iOS Simulator"], now + 3 * 3600)
+        self.assertEqual(stopped, [], "idle time restarts after an unknown state")
+        stopped, _ = self.simulator_run(booted, [], now + 5 * 3600)
+        self.assertEqual(stopped, ["AAAA"])
+
+    def build_units(self):
+        profile = self.target / "debug"
+        for folder in (".fingerprint/fixture-aaaaaaaaaaaaaaaa", ".fingerprint/fixture-bbbbbbbbbbbbbbbb",
+                       "build/fixture-aaaaaaaaaaaaaaaa", "deps", "examples",
+                       "incremental/fixture-old", "incremental/fixture-new"):
+            (profile / folder).mkdir(parents=True, exist_ok=True)
+        files = [".fingerprint/fixture-aaaaaaaaaaaaaaaa/lib-fixture", ".fingerprint/fixture-bbbbbbbbbbbbbbbb/lib-fixture",
+                 "build/fixture-aaaaaaaaaaaaaaaa/output", "deps/libfixture-aaaaaaaaaaaaaaaa.rlib",
+                 "deps/fixture-aaaaaaaaaaaaaaaa.fixture.1234-cgu.0.rcgu.o", "deps/fixture-aaaaaaaaaaaaaaaa",
+                 "deps/libfixture-bbbbbbbbbbbbbbbb.rlib", "examples/demo-aaaaaaaaaaaaaaaa",
+                 "incremental/fixture-old/s-1.bin", "incremental/fixture-new/s-2.bin", "fixture", ".cargo-lock"]
+        for name in files:
+            (profile / name).write_text("x")
+        old = time.time() - 10 * 86400
+        os.utime(profile / "incremental/fixture-old/s-1.bin", (old, old))
+        os.utime(profile / "incremental/fixture-old", (old, old))
+        return profile
+
+    def read_unit(self, profile, name):
+        (profile / ".fingerprint" / name / "lib-fixture").read_text()
+
+    def test_unit_reads_are_seen_after_arming_on_apfs(self):
+        profile = self.build_units()
+        now = time.time()
+        units = cleanup.observe_units(self.target, now, {})
+        self.assertTrue(all(last is None for _, last in units.values()), "first sight has no read history")
+        self.read_unit(profile, "fixture-bbbbbbbbbbbbbbbb")
+        units = cleanup.observe_units(self.target, now + 10, units)
+        self.assertEqual(units["debug/.fingerprint/fixture-bbbbbbbbbbbbbbbb"], [now, now + 10])
+        self.assertEqual(units["debug/.fingerprint/fixture-aaaaaaaaaaaaaaaa"], [now, None])
+        self.read_unit(profile, "fixture-bbbbbbbbbbbbbbbb")
+        units = cleanup.observe_units(self.target, now + 20, units)
+        self.assertEqual(units["debug/.fingerprint/fixture-bbbbbbbbbbbbbbbb"][1], now + 20, "a second read is visible too")
+
+    def test_prune_removes_only_units_cargo_has_not_read(self):
+        profile = self.build_units()
+        now = time.time()
+        units = {"debug/.fingerprint/fixture-aaaaaaaaaaaaaaaa": [now - 5 * 86400, None],
+                 "debug/.fingerprint/fixture-bbbbbbbbbbbbbbbb": [now - 5 * 86400, now - 3600]}
+        result = {"pruned_units": 0, "pruned_bytes": 0, "skipped": {}}
+        cleanup.prune_target(self.target, True, units, now - 3 * 86400, result)
+        remaining = sorted(str(path.relative_to(profile)) for path in profile.rglob("*") if path.is_file())
+        self.assertEqual(remaining, [".cargo-lock", ".fingerprint/fixture-bbbbbbbbbbbbbbbb/lib-fixture",
+                                     "deps/libfixture-bbbbbbbbbbbbbbbb.rlib", "fixture", "incremental/fixture-new/s-2.bin"])
+        self.assertEqual(result["pruned_units"], 2)
+        self.assertEqual(list(units), ["debug/.fingerprint/fixture-bbbbbbbbbbbbbbbb"])
+
+    def test_prune_keeps_new_units_and_dry_run_and_running_builds_keep_everything(self):
+        profile = self.build_units()
+        now = time.time()
+        before = sorted(profile.rglob("*"))
+        fresh = {"debug/.fingerprint/fixture-aaaaaaaaaaaaaaaa": [now - 86400, None]}
+        result = {"pruned_units": 0, "pruned_bytes": 0, "skipped": {}}
+        cleanup.prune_target(self.target, True, fresh, now - 3 * 86400, result)
+        stale = {"debug/.fingerprint/fixture-aaaaaaaaaaaaaaaa": [now - 5 * 86400, None]}
+        cleanup.prune_target(self.target, False, dict(stale), now - 3 * 86400, result)
+        with (profile / ".cargo-lock").open("rb") as build:
+            fcntl.flock(build, fcntl.LOCK_EX)
+            with self.assertRaises(cleanup.Busy):
+                cleanup.prune_target(self.target, True, dict(stale), now - 3 * 86400, result)
+        self.assertEqual(sorted(p for p in profile.rglob("*") if "incremental/fixture-old" not in str(p)),
+                         sorted(p for p in before if "incremental/fixture-old" not in str(p)))
+        self.assertEqual(result["pruned_units"], 1, "only the old incremental session")
+
+    def test_freed_bytes_ignore_hardlinked_outputs(self):
+        (self.target / "a").write_bytes(b"x" * 8192)
+        os.link(self.target / "a", self.target / "b")
+        (self.target / "c").write_bytes(b"x" * 8192)
+        self.assertEqual(cleanup.freed_bytes(self.target / "a"), 0)
+        self.assertGreater(cleanup.freed_bytes(self.target / "c"), 0)
+
+    def test_daily_prunes_variants_after_three_days_while_target_keeps_seven(self):
+        now = time.time()
+        with patch.object(cleanup.shutil, "disk_usage", return_value=shutil_usage(120)), \
+                patch.object(cleanup, "artifacts", return_value=[("rust", self.target)]), \
+                patch.object(cleanup, "protected_project", return_value=False), \
+                patch.object(cleanup, "finished_project", return_value=False), \
+                patch.object(cleanup, "clean_artifact") as clean, \
+                patch.object(cleanup, "prune_target") as prune, \
+                patch.object(cleanup, "run", return_value=""), \
+                patch.object(cleanup.Usage, "read", return_value=self.idle), \
+                patch.object(cleanup.time, "time", return_value=now):
+            cleanup.cleanup(self.root, True)
+        self.assertEqual(clean.call_args.args[3], now - 7 * 86400)
+        self.assertEqual(prune.call_args.args[3], now - 3 * 86400)
+
+    def test_building_target_is_skipped_and_keeps_its_history(self):
+        profile = self.build_units()
+        state = self.root / "state"
+        state.mkdir()
+        history = {str(self.target): {"debug/.fingerprint/fixture-aaaaaaaaaaaaaaaa": [1.0, None]}}
+        (state / "units.json").write_text(json.dumps(history))
+        with patch.object(cleanup.shutil, "disk_usage", return_value=shutil_usage(120)), \
+                patch.object(cleanup, "artifacts", return_value=[("rust", self.target)]), \
+                patch.object(cleanup, "protected_project", return_value=False), \
+                patch.object(cleanup, "reap_simulators"), \
+                patch.object(cleanup, "clean_artifact") as clean, \
+                patch.object(cleanup, "run", return_value=""), \
+                patch.object(cleanup.Usage, "read", return_value=self.idle), \
+                (profile / ".cargo-lock").open("rb") as build:
+            fcntl.flock(build, fcntl.LOCK_EX)
+            result = cleanup.cleanup(self.root, True, state=state)
+        clean.assert_not_called()
+        self.assertEqual(result["skipped"]["cargo_building"], 1)
+        self.assertEqual(json.loads((state / "units.json").read_text()), history)
+
+    def test_simulator_runtime_processes_and_aliases(self):
+        runtime = ("/Library/Developer/PrivateFrameworks/CoreSimulator.framework/Versions/A/Resources/bin/launchd_sim "
+                   "/Users/fixture/Library/Developer/CoreSimulator/Devices/AAAA-1/data/var/run/launchd_bootstrap.plist")
+        processes = [runtime, "/private/var/run/com.apple.security.cryptexd/mnt/com.apple.iPhoneOS.SimulatorRuntime-x/"
+                     "usr/libexec/dasd AAAA-1"]
+        with patch.object(cleanup.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "\n".join(processes), "")):
+            self.assertEqual(cleanup.simulator_usage({"AAAA-1"}), set())
+        lower = ["/bin/zsh -c xcrun simctl install aaaa-1 app.app"]
+        with patch.object(cleanup.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "\n".join(lower), "")):
+            self.assertEqual(cleanup.simulator_usage({"AAAA-1"}), {"AAAA-1"})
+        for blocker in ("/usr/bin/xcrun simctl io booted screenshot shot.png",
+                        "/Applications/Xcode 16.app/Contents/MacOS/Xcode -psn",
+                        "/Applications/Xcode 16.app/Contents/Developer/usr/bin/xcodebuild test -destination platform=iOS Simulator,name=X"):
+            with patch.object(cleanup.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, blocker, "")):
+                self.assertIsNone(cleanup.simulator_usage({"AAAA-1"}), blocker)
+
+    def test_simulator_shutdown_failure_continues_with_other_devices(self):
+        booted = {"AAAA": "one", "BBBB": "two"}
+        now = 1_000_000.0
+        self.simulator_run(booted, [], now)
+        devices = {"devices": {"r": [{"udid": u, "name": n, "state": "Booted"} for u, n in booted.items()]}}
+        calls = []
+
+        def shutdown(command):
+            calls.append(command[-1])
+            if command[-1] == "AAAA":
+                raise subprocess.CalledProcessError(1, command)
+
+        result = {"failures": 0}
+        with patch.object(cleanup.subprocess, "run", side_effect=lambda c, **k: subprocess.CompletedProcess(
+                    c, 0, "" if c[0] == "/bin/ps" else json.dumps(devices), "")), \
+                patch.object(cleanup, "simulators_available", return_value=True), \
+                patch.object(cleanup, "run", side_effect=shutdown), \
+                patch.object(cleanup.time, "time", return_value=now + 3 * 3600):
+            cleanup.reap_simulators(True, self.root, result)
+        self.assertEqual(sorted(calls), ["AAAA", "BBBB"])
+        self.assertEqual((result["failures"], result["simulators"]["shutdown"]), (1, 1))
+
+    def test_git_timeout_keeps_normal_retention(self):
+        repo = self.repo()
+        self.git(repo, "switch", "-qc", "feature/slow")
+        with patch.object(cleanup, "git_output", side_effect=subprocess.TimeoutExpired("git", 30)):
+            self.assertFalse(cleanup.finished_project(repo))
+
+    def test_merged_result_is_cached_and_negative_results_expire(self):
+        cache = {}
+        with patch.object(cleanup, "query_merged_pr", return_value=False) as query, \
+                patch.object(cleanup.time, "time", return_value=1000.0):
+            cleanup.merged_pr("p", "b", "h", cache)
+            cleanup.merged_pr("p", "b", "h", cache)
+        self.assertEqual(query.call_count, 1)
+        with patch.object(cleanup, "query_merged_pr", return_value=True) as query, \
+                patch.object(cleanup.time, "time", return_value=1000.0 + 7 * 3600):
+            self.assertTrue(cleanup.merged_pr("p", "b", "h", cache))
+            self.assertTrue(cleanup.merged_pr("p", "b", "h", cache))
+        self.assertEqual(query.call_count, 1)
+
+    def test_target_without_cache_tag_needs_cargo_fingerprints(self):
+        (self.target / "CACHEDIR.TAG").unlink()
+        self.assertEqual(list(cleanup.artifacts([self.root])), [])
+        (self.target / "debug/.fingerprint").mkdir(parents=True)
+        self.assertEqual(list(cleanup.artifacts([self.root])), [("rust", self.target)])
+
+    def test_merged_pull_request_requires_clean_feature_branch_at_merged_head(self):
+        repo = self.repo()
+        self.git(repo, "switch", "-qc", "feature/done")
+        head = self.git(repo, "rev-parse", "HEAD").stdout.strip()
+        merged = subprocess.CompletedProcess([], 0, json.dumps([{"headRefOid": head}]), "")
+        real_run = subprocess.run
+
+        def fake(result):
+            return lambda command, **kwargs: result if command[0] == "gh" else real_run(command, **kwargs)
+
+        with patch.object(cleanup.subprocess, "run", side_effect=fake(merged)) as run:
+            self.assertTrue(cleanup.finished_project(repo))
+        gh = [call for call in run.call_args_list if call.args[0][0] == "gh"]
+        self.assertEqual(gh[0].args[0][:5], ["gh", "pr", "list", "--head", "feature/done"])
+        other = subprocess.CompletedProcess([], 0, json.dumps([{"headRefOid": "0" * 40}]), "")
+        with patch.object(cleanup.subprocess, "run", side_effect=fake(other)):
+            self.assertFalse(cleanup.finished_project(repo))
+        failed = subprocess.CompletedProcess([], 1, "", "auth required")
+        with patch.object(cleanup.subprocess, "run", side_effect=fake(failed)):
+            self.assertFalse(cleanup.finished_project(repo))
+        with patch.object(cleanup.subprocess, "run", side_effect=fake(merged)):
+            (repo / "notes.txt").write_text("work in progress")
+            self.assertFalse(cleanup.finished_project(repo))
+            (repo / "notes.txt").unlink()
+            self.git(repo, "switch", "-q", "main")
+            self.assertFalse(cleanup.finished_project(repo))
+
+    def test_finished_project_uses_one_day_retention_without_pressure(self):
+        now = time.time()
+        with patch.object(cleanup.shutil, "disk_usage", return_value=shutil_usage(120)), \
+                patch.object(cleanup, "artifacts", return_value=[("rust", self.target)]), \
+                patch.object(cleanup, "finished_project", return_value=True), \
+                patch.object(cleanup, "clean_artifact") as clean, \
+                patch.object(cleanup, "run", return_value=""), \
+                patch.object(cleanup.Usage, "read", return_value=self.idle), \
+                patch.object(cleanup.time, "time", return_value=now):
+            result = cleanup.cleanup(self.root, True)
+        self.assertEqual(clean.call_args.args[3], now - 86400)
+        self.assertEqual(result["finished_projects"], 1)
+        with patch.object(cleanup.shutil, "disk_usage", return_value=shutil_usage(120)), \
+                patch.object(cleanup, "artifacts", return_value=[("rust", self.target)]), \
+                patch.object(cleanup, "finished_project", return_value=False), \
+                patch.object(cleanup, "clean_artifact") as clean, \
+                patch.object(cleanup, "run", return_value=""), \
+                patch.object(cleanup.Usage, "read", return_value=self.idle), \
+                patch.object(cleanup.time, "time", return_value=now):
+            cleanup.cleanup(self.root, True)
+        self.assertEqual(clean.call_args.args[3], now - 7 * 86400)
 
     def test_daily_uses_seven_days_and_preserves_ios_and_docker_volumes(self):
         derived = self.root / "Library/Developer/Xcode/DerivedData/fixture"

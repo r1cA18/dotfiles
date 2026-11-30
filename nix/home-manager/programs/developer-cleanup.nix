@@ -12,6 +12,7 @@ let
     runtimeInputs = [
       pkgs.python3
       pkgs.git
+      pkgs.gh
       pkgs.cargo
       pkgs.rustc
       pkgs.uv

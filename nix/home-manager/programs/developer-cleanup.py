@@ -1,6 +1,7 @@
 """Bounded developer cache cleanup and repository report. Default: dry-run."""
 
 import argparse
+from contextlib import contextmanager
 from datetime import datetime
 import fcntl
 import hashlib
@@ -35,9 +36,19 @@ KEEP_MARKER = ".developer-cleanup-keep"
 MANIFESTS = ("package.json", "pnpm-lock.yaml", "bun.lock", "bun.lockb", "package-lock.json",
              "yarn.lock", "pyproject.toml", "uv.lock", "requirements.txt", "next.config.js",
              "next.config.mjs", "next.config.ts")
+FINISHED_RETENTION = 86400
 PRUNE = {".git", "node_modules", ".venv", ".direnv", "target", ".build",
          "DerivedData", "Pods", ".next", "__pycache__", ".local", ".device-lab", ".stversions"}
 BUILDERS = {"cargo", ".cargo-wrapped", "rustc", ".rustc-wrapped", "rustdoc", ".rustdoc-wrapped"}
+STALE_TEST = 2 * 3600
+SIM_IDLE = 2 * 3600
+UNIT_RETENTION = 3 * 86400
+MERGED_RECHECK = 6 * 3600
+XCODE_APP = re.compile(r"^(?:/Users/[^/]+)?/Applications/Xcode[^/]*\.app/Contents/MacOS/Xcode(?:\s|$)")
+XCODEBUILD = re.compile(r"(?:^|/)xcodebuild(?:\s|$)")
+SIMCTL_BOOTED = re.compile(r"(?:^|/|\s)simctl\s.*\bbooted\b")
+SIM_RUNTIME = ("/CoreSimulator/Devices/", "CoreSimulator.framework", "SimulatorRuntime")
+TEST_BINARY = re.compile(r"/target/(?:[^/]+/)?[^/]+/deps/[^/]+-[0-9a-f]{16}$")
 
 
 class Busy(Exception):
@@ -102,6 +113,20 @@ def protected_project(path):
     return "mobileandon" in re.sub(r"[^a-z0-9]", "", remotes.stdout.lower())
 
 
+SCAN_PREFIXES = (str(Path.home()) + "/", "/private/tmp/", "/tmp/", "/private/var/folders/")
+
+
+def alive(pid):
+    """ps and lsof are separate snapshots; a short build process may exit between them."""
+    try:
+        os.kill(int(pid), 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
 class Usage:
     def __init__(self, commands, paths, cwds):
         self.commands, self.paths, self.cwds = commands, paths, cwds
@@ -127,12 +152,17 @@ class Usage:
             elif field.startswith(b"f"):
                 descriptor = field[1:].decode()
             elif field.startswith(b"n/"):
-                path = Path(os.fsdecode(field[1:]).removesuffix(" (deleted)")).resolve()
+                name = os.fsdecode(field[1:]).removesuffix(" (deleted)")
+                # Only user and temporary trees can contain cleanup candidates; resolving every system path is slow.
+                if not name.startswith(SCAN_PREFIXES):
+                    continue
+                path = Path(name).resolve()
                 paths.add(path)
                 if descriptor == "cwd":
                     cwds[pid] = path
-        if any(name in BUILDERS and pid not in cwds for pid, name in commands.items()):
-            raise Busy("Cannot locate the working directory of a Rust build")
+        for pid, name in commands.items():
+            if name in BUILDERS and pid not in cwds and alive(pid):
+                raise Busy("Cannot locate the working directory of a Rust build")
         return cls(commands, paths, cwds)
 
     def busy(self, path):
@@ -145,11 +175,104 @@ class Usage:
         return command in self.commands.values()
 
 
+def elapsed_seconds(value):
+    days, _, clock = value.rpartition("-")
+    seconds = 0
+    for part in clock.split(":"):
+        seconds = seconds * 60 + int(part)
+    return seconds + int(days or 0) * 86400
+
+
+def build_load():
+    """Sample load and Rust build processes so the effect of build limits can be measured."""
+    ps = subprocess.run(["/bin/ps", "-U", str(os.getuid()), "-o", "pid=,etime=,comm="],
+                        text=True, capture_output=True, check=True, timeout=15)
+    load = {"load": [round(value, 2) for value in os.getloadavg()], "cargo": 0, "rustc": 0, "stale_tests": []}
+    for line in ps.stdout.splitlines():
+        pid, elapsed, command = line.strip().split(None, 2)
+        name = Path(command).name
+        if name in {"cargo", ".cargo-wrapped"}:
+            load["cargo"] += 1
+        elif name in {"rustc", ".rustc-wrapped"}:
+            load["rustc"] += 1
+        elif TEST_BINARY.search(command) and elapsed_seconds(elapsed) >= STALE_TEST:
+            load["stale_tests"].append({"pid": int(pid), "hours": round(elapsed_seconds(elapsed) / 3600, 1),
+                                        "binary": command})
+    for test in load["stale_tests"]:
+        LOG.warning("STALE test running for %sh: pid=%s %s", test["hours"], test["pid"], test["binary"])
+    return load
+
+
+def simulator_usage(udids):
+    """Return simulators that a tool is driving, or None when that cannot be told apart."""
+    ps = subprocess.run(["/bin/ps", "-U", str(os.getuid()), "-o", "command="],
+                        text=True, capture_output=True, check=True, timeout=15)
+    known = {udid.upper(): udid for udid in udids}
+    used = set()
+    for command in ps.stdout.splitlines():
+        if XCODE_APP.match(command) or SIMCTL_BOOTED.search(command):
+            return None
+        executable = command.split(" ", 1)[0]
+        if Path(executable).name == "launchd_sim" or any(part in executable for part in SIM_RUNTIME):
+            continue
+        upper = command.upper()
+        mentioned = {udid for key, udid in known.items() if key in upper}
+        used |= mentioned
+        if (XCODEBUILD.search(command) and not mentioned
+                and "simulator" in command.lower() and "generic/platform" not in command):
+            return None
+    return used
+
+
+def simulators_available():
+    selected = subprocess.run(["/usr/bin/xcode-select", "-p"], text=True, capture_output=True, timeout=15)
+    return selected.returncode == 0 and (Path(selected.stdout.strip()) / "usr/bin/simctl").exists()
+
+
+def reap_simulators(apply, state, stats):
+    """Shut down simulators no tool has driven for two hours. Devices and their data are kept."""
+    if not simulators_available():
+        return
+    listing = subprocess.run(["/usr/bin/xcrun", "simctl", "list", "devices", "booted", "-j"],
+                             text=True, capture_output=True, check=True, timeout=60)
+    booted = {device["udid"]: device["name"] for devices in json.loads(listing.stdout)["devices"].values()
+              for device in devices if device.get("state") == "Booted"}
+    stats["simulators"] = {"booted": len(booted), "shutdown": 0}
+    record = state / "simulators.json"
+    try:
+        idle = json.loads(record.read_text())
+    except (OSError, ValueError):
+        idle = {}
+    used = simulator_usage(set(booted))
+    if used is None:
+        LOG.info("SKIP simulators: Xcode or a simulator command without a device id is running")
+        idle = {}
+    else:
+        now = time.time()
+        idle = {udid: idle.get(udid, now) for udid in booted if udid not in used}
+        for udid, since in idle.items():
+            name = booted[udid]
+            if now - since < SIM_IDLE or protected(Path(name)):
+                continue
+            if not apply:
+                LOG.info("PLAN shutdown idle simulator %s %s", name, udid)
+                continue
+            try:
+                run(["/usr/bin/xcrun", "simctl", "shutdown", udid])
+                stats["simulators"]["shutdown"] += 1
+            except (OSError, subprocess.SubprocessError) as error:
+                stats["failures"] += 1
+                LOG.error("FAILED simulator shutdown %s: %s", udid, error)
+    write_json(record, idle)
+
+
 def old_tree(path, cutoff, renamed_root=None):
     """Fail closed on symlinks, unreadable entries, or recent file/directory writes."""
     def check(entry):
         info = entry.lstat()
-        return not entry.is_symlink() and max(info.st_mtime, info.st_ctime) < cutoff
+        # Use tracking re-arms fingerprint atimes, which changes their ctime but not their content.
+        changed = info.st_mtime if entry.parent.parent.name == ".fingerprint" else max(info.st_mtime, info.st_ctime)
+        return not entry.is_symlink() and changed < cutoff
 
     if renamed_root is None:
         if not check(path):
@@ -194,11 +317,14 @@ def artifacts(roots, include_repos=False):
             if ("target" in dirs and not path.is_symlink()
                     and (parent / "Cargo.toml").is_file()
                     and not (parent / "Cargo.toml").is_symlink()
-                    and (path / ".rustc_info.json").is_file()
-                    and tag.is_file() and not tag.is_symlink()):
+                    and (path / ".rustc_info.json").is_file()):
                 try:
-                    with tag.open("rb") as marker:
-                        recognized = marker.read(64).startswith(b"Signature: 8a477f597d28d172789f06886806bc55")
+                    if tag.is_file() and not tag.is_symlink():
+                        with tag.open("rb") as marker:
+                            recognized = marker.read(64).startswith(b"Signature: 8a477f597d28d172789f06886806bc55")
+                    else:
+                        # Some tools drop the tag; Cargo's fingerprint directory still identifies the output.
+                        recognized = not tag.exists() and not tag.is_symlink() and bool(profiles(path))
                     if recognized:
                         yield "rust", path
                 except OSError as error:
@@ -313,36 +439,33 @@ def clean_derived_data(path, apply, cutoff, stats):
         remove_detached(path, path.parent, stats, lambda: not Usage.read().busy(path))
 
 
-def clean_artifact(kind, path, apply, cutoff, stats):
+def clean_artifact(kind, path, apply, cutoff, stats, last_use=None):
     if kind != "rust" or protected(path) or kept(path.parent) or protected_project(path.parent):
         skip(stats, "protected_project")
         return
-    if not old_tree(path, cutoff):
+    # Fresh builds read fingerprints without writing, so recorded reads count as use too.
+    if (last_use is not None and last_use >= cutoff) or not old_tree(path, cutoff):
         skip(stats, "recent_or_symlink")
         return
     if tracked(path):
         skip(stats, "git_tracked_or_unknown")
-        return
-    if Usage.read().busy(path.parent):
-        skip(stats, "active_project")
-        LOG.info("SKIP active project %s", path.parent)
         return
     stats["candidates"] += 1
     LOG.info("CANDIDATE %s %s", kind, path)
     if not apply:
         return
     if Usage.read().busy(path.parent) or protected_project(path.parent):
-        skip(stats, "active_or_protected_recheck")
-        return
-    if not old_tree(path, cutoff):
-        skip(stats, "recent_recheck")
+        skip(stats, "active_project")
+        LOG.info("SKIP active project %s", path.parent)
         return
     original = path.lstat()
     holding = Path(tempfile.mkdtemp(prefix=".developer-cleanup-", dir=path.parent))
     detached = holding / "target"
     try:
         # New builds use a new target; never delete through their original output path.
-        path.rename(detached)
+        # The Cargo locks keep a build from starting in the old target until it has moved.
+        with cargo_locks(path):
+            path.rename(detached)
         if Usage.read().busy(path.parent) or protected_project(path.parent):
             raise Busy("Project became active after detaching its old target")
         if not old_tree(detached, cutoff, renamed_root=original):
@@ -361,6 +484,233 @@ def clean_artifact(kind, path, apply, cutoff, stats):
         if holding.exists() and not any(holding.iterdir()):
             holding.rmdir()
     stats["cleaned"] += 1
+
+
+def profiles(target):
+    """Cargo profile directories: target/<profile> and target/<triple>/<profile>."""
+    found = []
+    for first in target.iterdir():
+        if first.is_symlink() or not first.is_dir():
+            continue
+        for candidate in (first, *(child for child in first.iterdir() if child.is_dir() and not child.is_symlink())):
+            fingerprint = candidate / ".fingerprint"
+            if fingerprint.is_dir() and not fingerprint.is_symlink():
+                found.append(candidate)
+    return found
+
+
+@contextmanager
+def cargo_locks(target):
+    """Hold every profile's Cargo build lock so no build can run while we inspect or delete."""
+    handles = []
+    try:
+        for profile in profiles(target):
+            lock = profile / ".cargo-lock"
+            if lock.is_symlink():
+                raise Busy(f"Cargo lock is a symlink: {lock}")
+            if not lock.exists():
+                continue
+            # Open without creating so the profile directory keeps its mtime.
+            handle = lock.open("rb")
+            handles.append(handle)
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise Busy(f"Cargo build running in {profile}") from None
+        yield
+    finally:
+        for handle in handles:
+            handle.close()
+
+
+def observe_units(target, now, seen):
+    """Record which build units Cargo read since the last scan, then re-arm their atimes.
+
+    APFS only updates atime when it is older than mtime, so a read is visible once.
+    Setting atime just below mtime after each scan makes the next read visible again.
+    A unit seen for the first time has no read history yet. Must run under cargo_locks.
+    Returns {unit: [first_seen, last_read or None]}.
+    """
+    units = {}
+    for profile in profiles(target):
+        for unit in (profile / ".fingerprint").iterdir():
+            if not re.fullmatch(r".+-[0-9a-f]{16}", unit.name) or unit.is_symlink() or not unit.is_dir():
+                continue
+            key = str(unit.relative_to(target))
+            files = [entry for entry in unit.iterdir() if entry.is_file() and not entry.is_symlink()]
+            if key in seen:
+                first, last = seen[key]
+                if any(entry.lstat().st_atime_ns >= entry.lstat().st_mtime_ns for entry in files):
+                    last = now
+            else:
+                first, last = now, None
+            units[key] = [first, last]
+            for entry in files:
+                info = entry.lstat()
+                os.utime(entry, ns=(info.st_mtime_ns - 1_000_000_000, info.st_mtime_ns), follow_symlinks=False)
+    return units
+
+
+def last_read(units):
+    return max((last for _, last in units.values() if last is not None), default=None)
+
+
+def newest_write(path):
+    newest = path.lstat().st_mtime
+    for current, dirs, files in os.walk(path, followlinks=False):
+        for name in dirs + files:
+            newest = max(newest, (Path(current) / name).lstat().st_mtime)
+    return newest
+
+
+def unit_outputs(target, key):
+    unit = target / key
+    profile = unit.parent.parent
+    digest = unit.name.rsplit("-", 1)[1]
+    output = re.compile(r".*-" + digest + r"(?:\..*)?")
+    paths = [unit]
+    if (profile / "build" / unit.name).exists():
+        paths.append(profile / "build" / unit.name)
+    for folder in ("deps", "examples"):
+        if (profile / folder).is_dir() and not (profile / folder).is_symlink():
+            paths += sorted(entry for entry in (profile / folder).iterdir() if output.fullmatch(entry.name))
+    return paths
+
+
+def freed_bytes(path):
+    """Blocks freed by deleting path; files still hardlinked elsewhere free nothing."""
+    entries = [path] if path.is_symlink() or not path.is_dir() else [
+        Path(current) / name for current, _, files in os.walk(path, followlinks=False) for name in files]
+    total = 0
+    for entry in entries:
+        info = entry.lstat()
+        if info.st_nlink == 1:
+            total += info.st_blocks * 512
+    return total
+
+
+def remove(path):
+    if path.is_dir() and not path.is_symlink():
+        shutil.rmtree(path)
+    else:
+        path.unlink()
+
+
+def prune_units(target, apply, units, cutoff, stats):
+    """Delete build units Cargo has not read since cutoff and stale incremental sessions. Must run under cargo_locks."""
+    stale = [key for key, (first, last) in units.items()
+             if first < cutoff and (last is None or last < cutoff)]
+    groups = [unit_outputs(target, key) for key in stale]
+    for profile in profiles(target):
+        incremental = profile / "incremental"
+        if incremental.is_dir() and not incremental.is_symlink():
+            groups += [[session] for session in incremental.iterdir()
+                       if not session.is_symlink() and newest_write(session) < cutoff]
+    if not groups:
+        return
+    size = sum(freed_bytes(entry) for group in groups for entry in group if entry.exists())
+    if not apply:
+        LOG.info("PLAN prune %s unused build units %.1fGiB in %s", len(groups), size / GIB, target)
+        return
+    for group in groups:
+        # The fingerprint goes first so an interrupted prune leaves units that Cargo rebuilds.
+        for entry in group:
+            if entry.exists() or entry.is_symlink():
+                remove(entry)
+    for key in stale:
+        del units[key]
+    stats["pruned_units"] += len(groups)
+    stats["pruned_bytes"] += size
+    LOG.info("PRUNED %s unused build units %.1fGiB in %s", len(groups), size / GIB, target)
+
+
+def scan_roots(home):
+    roots = [home / "Develop", home / "Workspaces", home / "orca/workspaces"]
+    if home == Path.home():
+        # Agent scratchpads hold copied projects that agents built outside their checkout.
+        roots.append(Path(f"/private/tmp/claude-{os.getuid()}"))
+    return roots
+
+
+def read_json(path):
+    try:
+        return json.loads(path.read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def report_leftovers(project, stats):
+    for holding in project.glob(".developer-cleanup-*"):
+        if holding.is_dir() and not holding.is_symlink():
+            stats["leftover_bytes"] += freed_bytes(holding)
+            LOG.warning("LEFTOVER detached output needs review: %s", holding)
+
+
+def observe_target(path, seen, stats):
+    try:
+        with cargo_locks(path):
+            return observe_units(path, time.time(), seen)
+    except Busy as error:
+        skip(stats, "cargo_building")
+        LOG.info("SKIP %s", error)
+        return None
+
+
+def prune_target(path, apply, units, cutoff, stats):
+    with cargo_locks(path):
+        prune_units(path, apply, units, cutoff, stats)
+
+
+def merged_pr(path, branch, head, cache=None):
+    key = f"{path}|{branch}|{head}"
+    if cache is not None and key in cache:
+        merged, checked = cache[key]
+        if merged or time.time() - checked < MERGED_RECHECK:
+            return merged
+    merged = query_merged_pr(path, branch, head)
+    if cache is not None:
+        cache[key] = (merged, time.time())
+    return merged
+
+
+def query_merged_pr(path, branch, head):
+    env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+    env.update(GH_PROMPT_DISABLED="1", GH_NO_UPDATE_NOTIFIER="1", NO_COLOR="1")
+    try:
+        result = subprocess.run(["gh", "pr", "list", "--head", branch, "--state", "merged",
+                                 "--json", "headRefOid", "--limit", "20"],
+                                cwd=path, text=True, capture_output=True, timeout=30, env=env)
+        if result.returncode:
+            return False
+        return any(pr.get("headRefOid") == head for pr in json.loads(result.stdout or "[]"))
+    except (OSError, ValueError, AttributeError, subprocess.SubprocessError):
+        return False
+
+
+def finished_project(path, cache=None):
+    """A clean feature checkout whose exact HEAD was merged through a pull request."""
+    if protected(path):
+        return False
+    try:
+        if git_output(path, "status", "--porcelain", "--untracked-files=normal").strip():
+            return False
+        branch = git_output(path, "branch", "--show-current").strip()
+        head = git_output(path, "rev-parse", "HEAD").strip()
+        default = git(path, "symbolic-ref", "--short", "refs/remotes/origin/HEAD").stdout.strip()
+    except (OSError, RuntimeError, subprocess.SubprocessError):
+        return False
+    if not branch or branch in {"main", "master", default.removeprefix("origin/")}:
+        return False
+    return merged_pr(path, branch, head, cache)
+
+
+def project_cutoff(path, cutoff, stats, cache=None):
+    finished = time.time() - FINISHED_RETENTION
+    if finished > cutoff and finished_project(path.parent, cache):
+        stats["finished_projects"] += 1
+        LOG.info("FINISHED merged pull request: %s", path.parent)
+        return finished
+    return cutoff
 
 
 def skip(stats, reason):
@@ -633,7 +983,18 @@ def cleanup(home, apply, monitor=False, state=None):
     stats = {"mode": "monitor" if monitor else "daily", "apply": apply,
              "started_at": time.time(), "free_before": free_before,
              "pressure": pressure, "retention_days": retention // 86400,
-             "candidates": 0, "cleaned": 0, "skipped": {}, "failures": 0}
+             "candidates": 0, "cleaned": 0, "finished_projects": 0, "pruned_units": 0, "pruned_bytes": 0, "leftover_bytes": 0,
+             "skipped": {}, "failures": 0}
+    try:
+        stats["build_load"] = build_load()
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        LOG.warning("SKIP build load sample: %s", error)
+    if state is not None and shutil.which("/usr/bin/xcrun"):
+        try:
+            reap_simulators(apply, state, stats)
+        except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
+            stats["failures"] += 1
+            LOG.error("FAILED simulator check: %s", error)
     if monitor and not pressure:
         stats["free_after"] = free_before
         LOG.info("SKIP monitor: free space >=100GiB")
@@ -660,15 +1021,42 @@ def cleanup(home, apply, monitor=False, state=None):
         attempt(lambda: run(command + ([] if apply else ["--dry"])))
 
     repos = []
-    for kind, path in artifacts([home / "Develop", home / "Workspaces"], include_repos=not monitor):
+    record = state / "units.json" if state is not None else None
+    seen = read_json(record) if record is not None else {}
+    observed, merged = {}, read_json(state / "merged.json") if state is not None else {}
+    for kind, path in artifacts(scan_roots(home), include_repos=not monitor):
         if kind == "repo":
-            repos.append(path)
-        elif pressure and apply and shutil.disk_usage(home).free >= TARGET_FREE:
+            # Clone reports cover the owner's checkouts, not copies in agent scratchpads.
+            if inside(path, home):
+                repos.append(path)
+            continue
+        if kind != "rust":
+            if pressure and apply and shutil.disk_usage(home).free >= TARGET_FREE:
+                skip(stats, "free_space_target_reached")
+            elif not monitor:
+                attempt(lambda: clean_build_output(kind, path, apply, build_cutoff, stats))
+            continue
+        attempt(lambda: report_leftovers(path.parent, stats))
+        if protected(path) or kept(path.parent) or attempt(lambda: protected_project(path.parent)) is not False:
+            skip(stats, "protected_project")
+            continue
+        units = attempt(lambda: observe_target(path, seen.get(str(path), {}), stats))
+        if units is None:
+            # Building or unreadable: keep the previous history instead of losing it.
+            observed[str(path)] = seen.get(str(path), {})
+            continue
+        observed[str(path)] = units
+        if pressure and apply and shutil.disk_usage(home).free >= TARGET_FREE:
             skip(stats, "free_space_target_reached")
-        elif kind == "rust":
-            attempt(lambda: clean_artifact(kind, path, apply, cutoff, stats))
-        elif not monitor:
-            attempt(lambda: clean_build_output(kind, path, apply, build_cutoff, stats))
+            continue
+        unit_cutoff = attempt(lambda: project_cutoff(path, cutoff, stats, merged)) or cutoff
+        attempt(lambda: clean_artifact(kind, path, apply, unit_cutoff, stats, last_read(units)))
+        if path.exists():
+            # Variants inside a live target are cheap to rebuild, so they get the short retention.
+            attempt(lambda: prune_target(path, apply, units, max(unit_cutoff, time.time() - UNIT_RETENTION), stats))
+    if record is not None:
+        attempt(lambda: write_json(record, observed))
+        attempt(lambda: write_json(state / "merged.json", merged))
 
     if not monitor:
         derived_cutoff = time.time() - DERIVED_RETENTION
@@ -694,7 +1082,7 @@ def cleanup(home, apply, monitor=False, state=None):
         report = attempt(lambda: repository_report(repos, home))
         if report is not None and state is not None:
             attempt(lambda: update_inventory(report, home))
-            write_json(state / "repo-report.json", report)
+            attempt(lambda: write_json(state / "repo-report.json", report))
 
     # Never start a VM or follow a remote Docker context during scheduled cleanup.
     socket = home / ".orbstack/run/docker.sock"
