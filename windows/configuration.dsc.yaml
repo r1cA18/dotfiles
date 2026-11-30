@@ -1,0 +1,112 @@
+# yaml-language-server: $schema=https://aka.ms/configuration-dsc-schema/0.2
+# Windows apps and settings for rwc. Applied by windows/setup.ps1 through
+# `winget configure`; edit this file, then run setup.ps1 again.
+# Apps without a winget package are listed in docs/guides/windows.md.
+properties:
+  configurationVersion: 0.2.0
+  resources:
+    - resource: Microsoft.Windows.Developer/EnableDarkMode
+      directives:
+        description: Use dark mode
+        allowPrerelease: true
+      settings:
+        Ensure: Present
+        RestartExplorer: true
+    - resource: Microsoft.Windows.Developer/WindowsExplorer
+      directives:
+        description: Show file extensions and hidden files
+        allowPrerelease: true
+      settings:
+        FileExtensions: Show
+        HiddenFiles: Show
+        RestartExplorer: true
+
+    # Base
+    - resource: Microsoft.WinGet.DSC/WinGetPackage
+      directives:
+        description: Windows Subsystem for Linux
+      settings:
+        id: Microsoft.WSL
+        source: winget
+    - resource: Microsoft.WinGet.DSC/WinGetPackage
+      directives:
+        description: Tailscale
+      settings:
+        id: Tailscale.Tailscale
+        source: winget
+    - resource: Microsoft.WinGet.DSC/WinGetPackage
+      directives:
+        description: Google Chrome
+      settings:
+        id: Google.Chrome
+        source: winget
+    - resource: Microsoft.WinGet.DSC/WinGetPackage
+      directives:
+        description: Google Drive
+      settings:
+        id: Google.GoogleDrive
+        source: winget
+    - resource: Microsoft.WinGet.DSC/WinGetPackage
+      directives:
+        description: Google Japanese Input
+      settings:
+        id: Google.JapaneseIME
+        source: winget
+    - resource: Microsoft.WinGet.DSC/WinGetPackage
+      directives:
+        description: Chrome Remote Desktop host, the GUI path because Home has no RDP
+      settings:
+        id: Google.ChromeRemoteDesktopHost
+        source: winget
+    - resource: Microsoft.WinGet.DSC/WinGetPackage
+      directives:
+        description: Font shared with the Linux Ghostty profile
+      settings:
+        id: DEVCOM.JetBrainsMonoNerdFont
+        source: winget
+    - resource: Microsoft.WinGet.DSC/WinGetPackage
+      directives:
+        description: PowerToys
+      settings:
+        id: Microsoft.PowerToys
+        source: winget
+    - resource: Microsoft.WinGet.DSC/WinGetPackage
+      directives:
+        description: Per-app volume control in the tray
+      settings:
+        id: File-New-Project.EarTrumpet
+        source: winget
+
+    # Communication
+    - resource: Microsoft.WinGet.DSC/WinGetPackage
+      directives:
+        description: Discord
+      settings:
+        id: Discord.Discord
+        source: winget
+    - resource: Microsoft.WinGet.DSC/WinGetPackage
+      directives:
+        description: Notion
+      settings:
+        id: Notion.Notion
+        source: winget
+
+    # Games: launchers only, games come back from each account
+    - resource: Microsoft.WinGet.DSC/WinGetPackage
+      directives:
+        description: Steam
+      settings:
+        id: Valve.Steam
+        source: winget
+    - resource: Microsoft.WinGet.DSC/WinGetPackage
+      directives:
+        description: Epic Games Launcher
+      settings:
+        id: EpicGames.EpicGamesLauncher
+        source: winget
+    - resource: Microsoft.WinGet.DSC/WinGetPackage
+      directives:
+        description: Modrinth App for Minecraft
+      settings:
+        id: Modrinth.ModrinthApp
+        source: winget

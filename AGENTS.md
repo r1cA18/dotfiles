@@ -66,6 +66,7 @@ macOS/Linux用のdotfiles。Nix (nix-darwin + home-manager) で管理。
 | Claude フック          | `claude/hooks/` ディレクトリ                                                           |
 | repoの検査とCI         | `scripts/check`、雛形は`templates/repo-check/`、詳細は`docs/guides/repo-checks.md`     |
 | Codex設定              | `nix/home-manager/programs/codex.nix`                                                  |
+| Windows PC (rwc)       | `windows/`、詳細は`docs/guides/windows.md`                                             |
 | グローバル指示         | `agents/INSTRUCTIONS.md` + `agents/rules/`                                             |
 
 ## シンボリックリンク設定済み

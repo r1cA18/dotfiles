@@ -56,6 +56,30 @@ let
         }
       ];
     };
+  # Helper to build a standalone Home Manager configuration for x86_64 Linux
+  mkLinuxHomeConfig =
+    { hostname, modules }:
+    home-manager.lib.homeManagerConfiguration {
+      pkgs = import nixpkgs {
+        system = "x86_64-linux";
+        config.allowUnfree = true;
+      };
+      extraSpecialArgs = {
+        inherit inputs hostname;
+        username = "r1ca18";
+      };
+      modules = [
+        agent-skills-nix.homeManagerModules.default
+        nix-index-database.homeModules.nix-index
+        {
+          nixpkgs.config.allowUnfree = true;
+          nixpkgs.overlays = [
+            inputs.self.overlays.additions
+          ];
+        }
+      ]
+      ++ modules;
+    };
 in
 {
   # Darwin configurations (macOS)
@@ -68,30 +92,22 @@ in
     };
   };
 
-  # Standalone Home Manager configuration used by server-apply.
-  homeConfigurations."r1ca18@homelab" = home-manager.lib.homeManagerConfiguration {
-    pkgs = import nixpkgs {
-      system = "x86_64-linux";
-      config.allowUnfree = true;
-    };
-    extraSpecialArgs = {
-      inherit inputs;
-      username = "r1ca18";
+  # Standalone Home Manager configurations for Linux.
+  homeConfigurations = {
+    # Used by server-apply.
+    "r1ca18@homelab" = mkLinuxHomeConfig {
       hostname = "homelab";
+      modules = [
+        # homelab runs r1hnd (hosts/homelab.nix), so r1hn projects the catalog
+        # into its accounts as on macOS.
+        inputs.r1hn.homeManagerModules.capabilities
+        ../home-manager/hosts/homelab.nix
+      ];
     };
-    modules = [
-      agent-skills-nix.homeManagerModules.default
-      nix-index-database.homeModules.nix-index
-      # homelab runs r1hnd (hosts/homelab.nix), so r1hn projects the catalog
-      # into its accounts as on macOS.
-      inputs.r1hn.homeManagerModules.capabilities
-      ../home-manager/hosts/homelab.nix
-      {
-        nixpkgs.config.allowUnfree = true;
-        nixpkgs.overlays = [
-          inputs.self.overlays.additions
-        ];
-      }
-    ];
+    # Ubuntu on WSL on the Windows PC; used by wsl-apply.
+    "r1ca18@rwc" = mkLinuxHomeConfig {
+      hostname = "rwc";
+      modules = [ ../home-manager/hosts/rwc.nix ];
+    };
   };
 }

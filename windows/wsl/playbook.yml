@@ -1,0 +1,143 @@
+---
+- name: Configure the Ubuntu WSL distro on rwc
+  hosts: all
+  vars:
+    wsl_user: r1ca18
+    wsl_hostname: rwc-wsl
+    wsl_home: "/home/{{ wsl_user }}"
+    wsl_github_keys: https://github.com/r1cA18.keys
+    wsl_nix_cache_url: https://r1ca18.cachix.org
+    wsl_nix_cache_public_key: >-
+      r1ca18.cachix.org-1:1QuS/Gqqw3o1atOCkrgl+5hQoLlEvTiRN8OwQT6e6lc=
+
+  tasks:
+    # Read by WSL at distro start; windows/wsl/apply.sh asks for a restart when it changes.
+    - name: Configure WSL for the distro
+      ansible.builtin.copy:
+        dest: /etc/wsl.conf
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          # Managed by dotfiles (windows/wsl/playbook.yml).
+          [boot]
+          systemd = true
+
+          [user]
+          default = {{ wsl_user }}
+
+          [network]
+          hostname = {{ wsl_hostname }}
+
+          # Keep Windows commands out of PATH so they do not shadow Nix ones.
+          # /mnt/c and running .exe files directly stay available.
+          [interop]
+          appendWindowsPath = false
+
+    - name: Configure the Nix binary cache
+      ansible.builtin.blockinfile:
+        path: /etc/nix/nix.custom.conf
+        create: true
+        owner: root
+        group: root
+        mode: "0644"
+        marker: "# {mark} ANSIBLE MANAGED RWC CACHE"
+        block: |
+          extra-substituters = {{ wsl_nix_cache_url }}
+          extra-trusted-public-keys = {{ wsl_nix_cache_public_key }}
+          auto-optimise-store = true
+      notify: Restart Nix daemon
+
+    - name: Install base system packages
+      ansible.builtin.apt:
+        name:
+          - ca-certificates
+          - curl
+          - git
+          - openssh-server
+          - xz-utils
+        state: present
+        update_cache: true
+        cache_valid_time: 3600
+
+    - name: Add the Tailscale signing key
+      ansible.builtin.get_url:
+        url: >-
+          https://pkgs.tailscale.com/stable/ubuntu/{{ ansible_facts["distribution_release"] }}.noarmor.gpg
+        dest: /usr/share/keyrings/tailscale-archive-keyring.gpg
+        owner: root
+        group: root
+        mode: "0644"
+      notify: Refresh APT cache
+
+    - name: Add the Tailscale package repository
+      ansible.builtin.get_url:
+        url: >-
+          https://pkgs.tailscale.com/stable/ubuntu/{{ ansible_facts["distribution_release"] }}.tailscale-keyring.list
+        dest: /etc/apt/sources.list.d/tailscale.list
+        owner: root
+        group: root
+        mode: "0644"
+      notify: Refresh APT cache
+
+    - name: Apply repository changes before package installation
+      ansible.builtin.meta: flush_handlers
+
+    - name: Install Tailscale
+      ansible.builtin.apt:
+        name: tailscale
+        state: present
+
+    - name: Allow only key authentication over SSH
+      ansible.builtin.copy:
+        dest: /etc/ssh/sshd_config.d/10-dotfiles.conf
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          # Managed by dotfiles (windows/wsl/playbook.yml).
+          PasswordAuthentication no
+          KbdInteractiveAuthentication no
+      notify: Restart SSH
+
+    - name: Create the SSH directory
+      ansible.builtin.file:
+        path: "{{ wsl_home }}/.ssh"
+        state: directory
+        owner: "{{ wsl_user }}"
+        group: "{{ wsl_user }}"
+        mode: "0700"
+
+    # The same GitHub keys are authorized on Windows by windows/setup.ps1.
+    - name: Authorize the GitHub SSH keys
+      ansible.builtin.get_url:
+        url: "{{ wsl_github_keys }}"
+        dest: "{{ wsl_home }}/.ssh/authorized_keys"
+        force: true
+        owner: "{{ wsl_user }}"
+        group: "{{ wsl_user }}"
+        mode: "0600"
+
+    - name: Enable SSH and Tailscale
+      ansible.builtin.systemd_service:
+        name: "{{ item }}"
+        enabled: true
+        state: started
+      loop:
+        - ssh
+        - tailscaled
+
+  handlers:
+    - name: Restart Nix daemon
+      ansible.builtin.systemd_service:
+        name: nix-daemon.service
+        state: restarted
+
+    - name: Refresh APT cache
+      ansible.builtin.apt:
+        update_cache: true
+
+    - name: Restart SSH
+      ansible.builtin.systemd_service:
+        name: ssh
+        state: restarted

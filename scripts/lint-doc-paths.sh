@@ -6,7 +6,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 # Top-level dirs that denote a repo-relative path worth checking.
-prefixes='nix/|docs/|agents/|claude/|codex/|nvim/|ghostty/|karabiner/|.github/|scripts/'
+prefixes='nix/|docs/|agents/|claude/|codex/|nvim/|ghostty/|karabiner/|.github/|scripts/|windows/'
 
 # Scan dotfiles-owned docs only. agents/skills/**/*.md is excluded: those skill
 # manuals describe paths inside the target projects they operate on, not this repo.

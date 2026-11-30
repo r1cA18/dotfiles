@@ -32,6 +32,12 @@ in
     settings = {
       "*".IdentityAgent = "\"~/${agentSockRel}\"";
       homelab.User = "r1ca18";
+      # Windows PC (OpenSSH on Windows) and its Ubuntu WSL distro. See docs/guides/windows.md.
+      rwc.User = "r1ca18";
+      rwc-wsl = {
+        User = "r1ca18";
+        ForwardAgent = "yes";
+      };
       rlc.SetEnv.TERM = "xterm-256color";
     };
   };
