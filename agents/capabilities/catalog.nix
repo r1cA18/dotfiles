@@ -8,7 +8,7 @@
 #            project) | off (listed only). The owner overrides it without a
 #            rebuild: `r1hn capability enable|disable ID [--project DIR]`
 #   hosts    [ "all" ] | [ "mac" ] | [ "linux" ]; MCP uses mcp.remote elsewhere
-#   clients  default all of claude codex antigravity dsh
+#   clients  default all of claude codex antigravity dsh pi opencode
 #   detect   files / contains signals for `r1hn capability suggest`
 #   mcp.local / mcp.remote  { command args } or { url }; env holds references
 #            only (env:NAME, file:PATH, op://...), never values
