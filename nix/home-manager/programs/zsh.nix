@@ -127,7 +127,7 @@ let
       desc = "Start Claude Code in an r1hn group";
     };
     clw = {
-      cmd = "ANTHROPIC_API_KEY=\${CLAUDE_CSTYLE_API_KEY} claude";
+      cmd = "op run --account c-style --no-masking --env-file ~/.config/op/env/claude-cstyle.env -- claude";
       desc = "Start Claude with work API key";
     };
     # session actions (primary account)
@@ -484,8 +484,6 @@ in
 
       ${mkAbbrInit abbrDefs}
 
-      [[ -f ~/.config/secrets/appstore.env ]] && source ~/.config/secrets/appstore.env
-      [[ -f ~/.config/secrets/claude.env ]] && source ~/.config/secrets/claude.env
 
       typeset -g _dotfiles_help_descriptions=${lib.escapeShellArg helpTextDescriptions}
       typeset -g _dotfiles_help_commands=${lib.escapeShellArg helpTextCommands}

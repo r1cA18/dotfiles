@@ -20,43 +20,24 @@
 
 **重要**: .p8 ファイルは **1回しかダウンロードできない**。紛失した場合は新しいキーを作成する必要がある。
 
-## 3. ローカルに配置
+## 3. 1Passwordに保存する
+
+この環境では`.p8`をdiskに置かない。1PasswordのPersonal vaultにAPI認証情報のitemを作り、`.p8`を添付する。
+
+- item名: `apple-asc-api-<purpose>-<KEY_ID>`(例 `apple-asc-api-personal-ABC123XYZ`)
+- 欄: `Key ID`、`Team ID`、`Issuer ID`
+- 保存後に`~/Downloads`の`.p8`を消す
+
+## 4. 使う
+
+`with-asc`がkeyを一時directoryへ取り出し、環境変数を付けてcommandを実行する。終わると一時fileは消える。
 
 ```bash
-# ディレクトリ作成
-mkdir -p ~/.appstoreconnect/private_keys
-
-# .p8 ファイルを移動
-mv ~/Downloads/AuthKey_ABC123XYZ.p8 ~/.appstoreconnect/private_keys/
-
-# パーミッション設定（セキュリティ）
-chmod 600 ~/.appstoreconnect/private_keys/AuthKey_*.p8
+with-asc fastlane pilot builds
+with-asc xcrun altool --list-apps --apiKey "$APP_STORE_CONNECT_API_KEY_KEY_ID" --apiIssuer "$APP_STORE_CONNECT_API_KEY_ISSUER_ID"
 ```
 
-## 4. 環境変数を設定
-
-`~/.zshrc` (または `~/.bashrc`) に追加:
-
-```bash
-# App Store Connect API Key
-export APP_STORE_CONNECT_API_KEY_KEY_ID="ABC123XYZ"
-export APP_STORE_CONNECT_API_KEY_ISSUER_ID="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
-export APP_STORE_CONNECT_API_KEY_KEY="$(cat ~/.appstoreconnect/private_keys/AuthKey_ABC123XYZ.p8)"
-```
-
-設定を反映:
-```bash
-source ~/.zshrc
-```
-
-## 5. 動作確認
-
-```bash
-# Fastlane で確認
-fastlane pilot builds
-```
-
-エラーなく最新ビルド番号が表示されれば成功。
+渡す環境変数は`APP_STORE_CONNECT_API_KEY_KEY_ID`、`_ISSUER_ID`、`_PATH`、`_KEY_FILEPATH`と`API_PRIVATE_KEYS_DIR`。別のkeyを使うときは`with-asc`の`key_id`を変える(dotfilesの`nix/home-manager/programs/packages.nix`)。
 
 ---
 
@@ -74,10 +55,4 @@ fastlane pilot builds
 
 ### 環境変数が読み込まれない
 
-```bash
-# 確認
-echo $APP_STORE_CONNECT_API_KEY_KEY_ID
-
-# 空なら source し直す
-source ~/.zshrc
-```
+環境変数は`with-asc`の中でだけ付く。shellの起動時には読み込まない。`with-asc env | grep APP_STORE`で確かめる。

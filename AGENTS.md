@@ -57,6 +57,7 @@ macOS/Linux用のdotfiles。Nix (nix-darwin + home-manager) で管理。
 | Karabiner設定          | `karabiner/karabiner.json`                                                             |
 | Agent Skills管理       | `nix/home-manager/programs/agent-skills.nix`(source)                                   |
 | skill/MCP/pluginの分類 | `agents/capabilities/catalog.nix`、更新は`dot update`、詳細は`docs/agent-platforms.md` |
+| 秘密(API key、.p8)     | 1Passwordが正本。`docs/guides/1password.md`                                            |
 | account管理 (r1hn)     | `nix/home-manager/programs/r1hn.nix`、詳細は`docs/guides/r1hn.md`                      |
 | dsh package            | `nix/pkgs/deepseek-harness/`                                                           |
 | Syncthingの除外        | `nix/home-manager/programs/syncthing.nix`                                              |
