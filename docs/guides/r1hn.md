@@ -23,6 +23,8 @@ Claude Code・Codex・dshのaccountは自作の基盤CLI `r1hn`で扱う。
 ```bash
 cl                          # r1hn run --runtime claude
 cx                          # r1hn run --runtime codex
+ag                          # r1hn run --runtime agy
+oc                          # r1hn loop opencode (modelは名前で選ぶ)
 cl --group <group>          # groupを指定
 cl -- --resume              # "--"の後ろは公式clientへ渡す
 r1hn run --runtime dsh      # dsh
@@ -30,7 +32,11 @@ r1hn run --group <group> --account <id> --runtime claude   # accountを明示
 r1hn run --runtime claude --dry-run                        # 起動内容だけを表示
 ```
 
-`cl`と`cx`はzsh-abbrの短縮形で、入力すると上の`r1hn run`へ展開される。
+`cl`と`cx`と`ag`はzsh-abbrの短縮形で、入力すると上の`r1hn run`へ展開される。
+端末では、groupを選び(`[[dir]]`の規則があればそれに従う)、accountが複数あればaccountを選んで起動する。
+accountの先頭の`auto`は、今いちばん残量の多いaccountで始め、上限に達したら確認なしで次のaccountへ移る。
+modelは選ばない。clientの中で`/model`で切り替える。
+`oc`はopencodeをr1hnのmodel gatewayの上で起動する。modelは`small`や`opus`などの名前で選び、providerやaccountはr1hnが決める。
 `clc`・`cxr`など他の短縮形は既定の設定directoryで公式clientを直接起動する。
 
 起動したclientが引き継ぐ環境変数は`PATH`や`HOME`など決まった一覧だけである。
