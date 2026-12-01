@@ -105,6 +105,22 @@
         "type": "github"
       }
     },
+    "gsap-skills": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1776815222,
+        "narHash": "sha256-dAjDpjKP16Lw7sFjfaH6UjWy+2y9hPVLCO9CEaaZni4=",
+        "owner": "greensock",
+        "repo": "gsap-skills",
+        "rev": "aed9cfd3277740755f6bfc1155c7aa645403b760",
+        "type": "github"
+      },
+      "original": {
+        "owner": "greensock",
+        "repo": "gsap-skills",
+        "type": "github"
+      }
+    },
     "home-manager": {
       "inputs": {
         "nixpkgs": [
@@ -137,6 +153,22 @@
       },
       "original": {
         "owner": "huggingface",
+        "repo": "skills",
+        "type": "github"
+      }
+    },
+    "interface-skills": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1795061490,
+        "narHash": "sha256-gKruv6vNgrpAaGCe9Vg2EWv4GfsQQi05Wp7zJ4MyRB8=",
+        "owner": "jakubkrehel",
+        "repo": "skills",
+        "rev": "672ae44ace6aaed65b86cbb1e2fd6fbea0e79578",
+        "type": "github"
+      },
+      "original": {
+        "owner": "jakubkrehel",
         "repo": "skills",
         "type": "github"
       }
@@ -291,8 +323,10 @@
         "app-store-screenshots": "app-store-screenshots",
         "claude-plugin-codex": "claude-plugin-codex",
         "git-hooks-nix": "git-hooks-nix",
+        "gsap-skills": "gsap-skills",
         "home-manager": "home-manager",
         "huggingface-skills": "huggingface-skills",
+        "interface-skills": "interface-skills",
         "last30days-skill": "last30days-skill",
         "lottie": "lottie",
         "nix-darwin": "nix-darwin",
