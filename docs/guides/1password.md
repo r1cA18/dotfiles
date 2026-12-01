@@ -11,9 +11,9 @@ API key、token、`.p8`などの秘密は1Passwordを正本にする。repo、sh
 
 ## account
 
-| 短い名前 | 用途 |
-| -------- | ---- |
-| `my` | 個人。`OP_ACCOUNT`の既定値なので`--account`を省ける |
+| 短い名前  | 用途                                                |
+| --------- | --------------------------------------------------- |
+| `my`      | 個人。`OP_ACCOUNT`の既定値なので`--account`を省ける |
 | `c-style` | 会社。会社の秘密は会社accountのEmployee vaultに置く |
 
 個人accountに入るための情報は個人のvaultに残す。そのaccount自身の中には入れない。
@@ -46,9 +46,19 @@ API key、token、`.p8`などの秘密は1Passwordを正本にする。repo、sh
 2. 環境変数で使うなら`opEnvFiles`に1行足して`dr`する
 3. 元の平文fileやDownloadsのfileを消す
 
+## homelab
+
+homelabではdesktop appの承認dialogを見る人がいないので、Service Accountを使う。
+
+- 個人accountの`homelab` vaultに、homelabで要る秘密だけを置く(今は`apple-apns-r1-9N8ABTZ2N8`)
+- Service Account `homelab-r1hnd`は`homelab` vaultの読み取りだけを持つ。tokenはPersonalの`1password-sa-homelab-r1hnd`にも控える
+- tokenはhomelabの`~/.config/op/service-account.env`(`OP_SERVICE_ACCOUNT_TOKEN=...`、0600)。r1hndのsystemd unitが`EnvironmentFile`で読む。r1hndが起動するclientには渡らない
+- r1hndの設定は`op://homelab/...`で参照する。例 `[push] key = "op://homelab/apple-apns-r1-9N8ABTZ2N8/AuthKey_9N8ABTZ2N8.p8"`
+- 漏れたときは1Password.comでService Accountのtokenを無効にし、作り直して上のfileを置き換える
+
 ## diskに置いてよいもの
 
 読むtoolがfileしか受け付けず、wrapperで渡せないものだけ。0600で置き、1Passwordと同じものかをhashで確かめておく。
 
-- homelabのr1hnd用APNs key(`~/.config/r1hn/keys/`)。homelabには1Passwordのsign-inが無いため
 - 会社のprojectの設定がpathを直接参照しているkey。projectの手順が変わるまで置く
+- Macのr1hndが読むMistralのkey(`~/.config/r1hn/keys/mistral`)。daemonはdesktop appの承認を受けられないため

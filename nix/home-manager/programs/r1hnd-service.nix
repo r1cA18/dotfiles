@@ -359,6 +359,11 @@ in
             ExecStart = "${r1hn}/bin/r1hn serve --listen ${cfg.listen}";
             WorkingDirectory = home;
             Environment = [ "PATH=${clientPath}" ];
+            # OP_SERVICE_ACCOUNT_TOKEN for `op://` references (`[push] key`):
+            # a service account that reads only the homelab vault, since no
+            # one approves a desktop prompt here. Clients r1hnd starts do not
+            # inherit it. docs/guides/1password.md.
+            EnvironmentFile = [ "-${home}/.config/op/service-account.env" ];
             # SIGTERM interrupts running turns and gives clients 5 seconds.
             TimeoutStopSec = 20;
             Restart = "on-failure";
