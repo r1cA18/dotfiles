@@ -96,6 +96,10 @@ let
       "meta"
       "tool"
     ] "Dispatch work to another r1hn worker, follow it and bring it back; never company work" { };
+    r1hn-memory = baseline [
+      "meta"
+      "tool"
+    ] "Search the owner's memory and past chats with r1hn recall before asking again" { };
 
     # Swift and Apple platforms.
     swift-dev-toolkit = catalog [ "swift" ] "Swift and SwiftUI development workflow" { detect = swift; };
