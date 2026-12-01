@@ -308,6 +308,14 @@ in
     ) opEnvFiles;
   };
 
+  # op refuses a config directory others can read; the env files above
+  # would otherwise leave it at the default mode.
+  home.activation.opConfigMode = lib.hm.dag.entryAfter [ "linkGeneration" ] ''
+    if [ -d "$HOME/.config/op" ]; then
+      chmod 700 "$HOME/.config/op"
+    fi
+  '';
+
   programs.direnv = {
     enable = true;
     nix-direnv.enable = true;
