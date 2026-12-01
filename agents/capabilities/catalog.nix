@@ -129,6 +129,50 @@ let
     imagegen-frontend-web = catalog [ "design" "media" ] "Reference images for web UI" { };
     imagegen-frontend-mobile = catalog [ "design" "media" ] "Reference images for mobile UI" { };
 
+    # GSAP (greensock/gsap-skills), suggested where package.json has gsap.
+    gsap-core = catalog [ "web" "motion" ] "GSAP core API: tweens, easing, stagger, matchMedia" {
+      detect.contains."package.json" = [ "\"gsap\"" ];
+    };
+    gsap-timeline = catalog [ "web" "motion" ] "GSAP timelines and sequencing" {
+      detect.contains."package.json" = [ "\"gsap\"" ];
+    };
+    gsap-scrolltrigger = catalog [ "web" "motion" ] "GSAP ScrollTrigger: scroll-linked animation and pinning" {
+      detect.contains."package.json" = [ "\"gsap\"" ];
+    };
+    gsap-plugins = catalog [ "web" "motion" ] "GSAP plugins: Flip, Draggable, SplitText, SVG" {
+      detect.contains."package.json" = [ "\"gsap\"" ];
+    };
+    gsap-react = catalog [ "web" "motion" ] "GSAP in React and Next.js (useGSAP, cleanup)" {
+      detect.contains."package.json" = [ "\"gsap\"" ];
+    };
+    gsap-frameworks = catalog [ "web" "motion" ] "GSAP in Vue, Svelte and other frameworks" {
+      detect.contains."package.json" = [ "\"gsap\"" ];
+    };
+    gsap-performance = catalog [ "web" "motion" ] "GSAP performance: transforms, batching, jank" {
+      detect.contains."package.json" = [ "\"gsap\"" ];
+    };
+    gsap-utils = catalog [ "web" "motion" ] "gsap.utils helpers" {
+      detect.contains."package.json" = [ "\"gsap\"" ];
+    };
+
+    # Interface skills (jakubkrehel/skills).
+    better-interface = catalog [ "web" "design" ] "Ranked review of a screen or flow across all interface areas" { detect = web; };
+    interface-review = catalog [ "web" "design" ] "Review a branch or PR for interface regressions" { detect = web; };
+    better-accessibility = catalog [ "web" "design" ] "Keyboard, focus, ARIA and forms against WCAG 2.2" { detect = web; };
+    better-layout = catalog [ "web" "design" ] "Grouping, alignment, reading order and responsive structure" { };
+    better-typography = catalog [ "web" "design" ] "Type scale, spacing, wrapping and truncation" { };
+    better-colors = catalog [ "web" "design" ] "Palettes, semantic color tokens and contrast" { };
+    better-motion = catalog [ "web" "design" "motion" ] "What to animate, with exact durations and easing" { };
+    better-ui = catalog [ "web" "design" ] "Radius, shadows, optical alignment and icon states" { };
+    better-writing = catalog [ "web" "design" ] "Interface copy: labels, errors, empty states" { };
+    build-design = catalog [ "web" "design" ] "Build UI from a Figma file or design image" { };
+    explain-interface = catalog [ "web" "design" ] "Explain how a site or effect was built" { };
+    variant = catalog [ "web" "design" ] "Build and compare variants of a component" { };
+    state-machine = catalog [ "web" "design" ] "Render every state of a component on a scratch page" { };
+    break = catalog [ "web" "design" ] "Stress-test a component under every scenario" { };
+    # afk (works unattended on a branch) and upskill (reads past session logs)
+    # stay off: unattended work and session logs go through r1hn jobs and memory.
+
     # Media.
     remotion-best-practices = catalog [ "media" "web" ] "Video in React with Remotion" {
       detect.contains."package.json" = [ "\"remotion\"" ];

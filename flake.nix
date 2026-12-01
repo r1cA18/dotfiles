@@ -64,6 +64,14 @@
     unslop-ui.url = "github:felipebasurto/unslop-ui/cd891160453f26aaacc569bad96a8d10d595076d";
     unslop-ui.flake = false;
 
+    # GSAP's official skills (MIT): core, timeline, ScrollTrigger, plugins, frameworks
+    gsap-skills.url = "github:greensock/gsap-skills";
+    gsap-skills.flake = false;
+
+    # Interface skills by Jakub Krehel (MIT): accessibility, layout, motion, copy, review
+    interface-skills.url = "github:jakubkrehel/skills";
+    interface-skills.flake = false;
+
     # Hugging Face skills (Apache-2.0): catalog entries for Python and ML
     huggingface-skills.url = "github:huggingface/skills";
     huggingface-skills.flake = false;

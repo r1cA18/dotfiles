@@ -94,6 +94,18 @@ in
         subdir = "skills";
       };
 
+      # GSAP (MIT): discovery finds skills/gsap-*/SKILL.md.
+      gsap = {
+        path = inputs.gsap-skills;
+        subdir = "skills";
+      };
+
+      # Interface skills (MIT): discovery finds skills/<name>/SKILL.md.
+      interface = {
+        path = inputs.interface-skills;
+        subdir = "skills";
+      };
+
       # Hugging Face skills (Apache-2.0): Python and ML catalog entries.
       huggingface = {
         path = inputs.huggingface-skills;
