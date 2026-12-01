@@ -248,6 +248,15 @@ let
     };
   };
 
+  # Coding loops on r1hn's model gateway: the model is chosen by name,
+  # never a provider or an account; loop arguments go after "--".
+  loopAliases = lib.optionalAttrs r1hnEnabled {
+    oc = {
+      cmd = "r1hn loop opencode";
+      desc = "Start OpenCode on the r1hn model gateway";
+    };
+  };
+
   workspaceAliases = {
     ws = {
       cmd = "workspace";
@@ -378,6 +387,10 @@ let
       defs = agyAliases;
     }
     {
+      title = "Coding loops";
+      defs = loopAliases;
+    }
+    {
       title = "Workspace";
       defs = workspaceAliases;
     }
@@ -403,6 +416,7 @@ let
     // claudeAliases
     // codexAliases
     // agyAliases
+    // loopAliases
     // workspaceAliases;
 
   managedShellAliases = aliasOnlyDefs // abbrDefs;
