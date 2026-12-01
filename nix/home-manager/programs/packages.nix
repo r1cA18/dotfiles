@@ -79,6 +79,46 @@ let
     '';
   };
 
+  # with-asc CMD...: run CMD with the App Store Connect API key from
+  # 1Password. The .p8 is written to a private temporary directory for the
+  # command only (altool, fastlane and xcodebuild read a file) and removed
+  # when it ends; nothing stays on disk.
+  withAsc = pkgs.writeShellApplication {
+    name = "with-asc";
+    runtimeInputs = [ pkgs._1password-cli ];
+    text = ''
+      set -euo pipefail
+      if [[ $# -eq 0 ]]; then
+        echo "usage: with-asc COMMAND [ARG]..." >&2
+        exit 2
+      fi
+      key_id=TS7BN66278
+      item="op://Personal/apple-asc-api-personal-$key_id"
+      dir="$(mktemp -d)"
+      trap 'rm -rf "$dir"' EXIT
+      chmod 700 "$dir"
+      op read --account my --no-newline --out-file "$dir/AuthKey_$key_id.p8" "$item/AuthKey_$key_id.p8" >/dev/null
+      chmod 600 "$dir/AuthKey_$key_id.p8"
+      APP_STORE_CONNECT_API_KEY_ISSUER_ID="$(op read --account my --no-newline "$item/Issuer ID")"
+      export APP_STORE_CONNECT_API_KEY_ISSUER_ID
+      export APP_STORE_CONNECT_API_KEY_KEY_ID="$key_id"
+      export APP_STORE_CONNECT_API_KEY_PATH="$dir/AuthKey_$key_id.p8"
+      export APP_STORE_CONNECT_API_KEY_KEY_FILEPATH="$dir/AuthKey_$key_id.p8"
+      export API_PRIVATE_KEYS_DIR="$dir"
+      "$@"
+    '';
+  };
+
+  # References (never values) for `op run --env-file`. Item names follow
+  # <vendor>-<service>-<purpose>[-<id>]; docs/guides/1password.md.
+  opEnvFiles = {
+    "typesafe.env" = "TYPESAFE_API_KEY=op://Personal/typesafe-api-personal/password";
+    "mistral.env" = "MISTRAL_API_KEY=op://Personal/mistral-api-personal/password";
+    "firecrawl.env" = "FIRECRAWL_API_KEY=op://Personal/firecrawl-api-personal/credential";
+    # Read with --account c-style (the clw alias).
+    "claude-cstyle.env" = "ANTHROPIC_API_KEY=op://Employee/anthropic-api-cstyle/credential";
+  };
+
   # GitHub release アプリ (Recordly 等) の version/hash を最新へ更新する。
   # 対象は nix/pkgs/github-apps.json レジストリで管理。ファイル書換のみで
   # commit/rebuild はしない (dot update が呼ぶ -> git diff 確認 -> dr)。
@@ -209,6 +249,7 @@ let
 
       # API-key-wrapped tools (1Password-injected)
       jev
+      withAsc
     ]
     ++ pkgs.lib.optionals (pkgs ? indexion) [
       pkgs.indexion
@@ -254,24 +295,17 @@ in
     ];
     sessionVariables = {
       EDITOR = "nvim";
+      # The personal 1Password account unless a command passes --account.
+      OP_ACCOUNT = "my";
     };
-  };
-
-  # Create a 1Password env-file template on first activation so API keys are
-  # never committed, but the expected path/shape is documented.
-  home.activation = {
-    setupOpApiKeyEnv = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
-            target="$HOME/.config/op/env"
-            mkdir -p "$target"
-            if [ ! -f "$target/typesafe.env" ]; then
-              cat > "$target/typesafe.env" <<'EOF'
-      # 1Password reference for TypeSafe / Jev API key.
-      # Replace the vault/item/field names with your own 1Password setup.
-      TYPESAFE_API_KEY=op://AI/TypeSafe/api-key
-      EOF
-              echo "[op-api-keys] created $target/typesafe.env template" >&2
-            fi
-    '';
+    file = lib.mapAttrs' (
+      name: line:
+      lib.nameValuePair ".config/op/env/${name}" {
+        text = line + "\n";
+        # Replaces the hand-written files these took over.
+        force = true;
+      }
+    ) opEnvFiles;
   };
 
   programs.direnv = {
