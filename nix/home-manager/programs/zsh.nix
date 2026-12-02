@@ -493,6 +493,12 @@ in
 
     shellAliases = lib.mapAttrs (_: value: value.cmd) managedShellAliases;
 
+    # Ensure a UTF-8 locale when started from launchd/systemd or an embedded
+    # terminal that inherits no LANG (e.g., r1 code).
+    envExtra = ''
+      export LANG="''${LANG:-${if isDarwin then "en_US.UTF-8" else "C.UTF-8"}}"
+    '';
+
     initContent = ''
       [[ -f ~/.p10k.zsh ]] && source ~/.p10k.zsh
 

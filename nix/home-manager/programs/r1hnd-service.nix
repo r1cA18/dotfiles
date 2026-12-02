@@ -52,6 +52,10 @@ let
   desktopSettings = [ "${home}/.r1code/userdata/desktop-settings.json" ];
   launchdLabel = name: "org.dotfiles.${name}";
   configToml = "${config.xdg.configHome}/r1hn/config.toml";
+  # launchd and systemd user services start without LANG (POSIX C locale),
+  # which turns non-ASCII filenames into `?` in r1 code's terminal and breaks
+  # UTF-8-requiring tools.
+  serviceLocale = if isDarwin then "en_US.UTF-8" else "C.UTF-8";
 
   # Public keys of config.toml, merged by activation. The vault reaches every
   # host through Syncthing, so one worker writes it: the primary (homelab)
@@ -358,7 +362,10 @@ in
           Service = {
             ExecStart = "${r1hn}/bin/r1hn serve --listen ${cfg.listen}";
             WorkingDirectory = home;
-            Environment = [ "PATH=${clientPath}" ];
+            Environment = [
+              "PATH=${clientPath}"
+              "LANG=${serviceLocale}"
+            ];
             # OP_SERVICE_ACCOUNT_TOKEN for `op://` references (`[push] key`):
             # a service account that reads only the homelab vault, since no
             # one approves a desktop prompt here. Clients r1hnd starts do not
@@ -389,7 +396,10 @@ in
           Service = {
             ExecStart = "${r1codeStart}/bin/r1code-start";
             WorkingDirectory = home;
-            Environment = [ "PATH=${r1codePath}" ];
+            Environment = [
+              "PATH=${r1codePath}"
+              "LANG=${serviceLocale}"
+            ];
             KillMode = "mixed";
             Restart = "on-failure";
             RestartSec = 5;
@@ -446,6 +456,7 @@ in
             WorkingDirectory = home;
             EnvironmentVariables = {
               PATH = clientPath;
+              LANG = serviceLocale;
               R1HN_SUPERVISED = "1";
             };
             StandardOutPath = "${logDir}/r1hnd.log";
@@ -463,7 +474,10 @@ in
             ThrottleInterval = 10;
             ProcessType = "Standard";
             WorkingDirectory = home;
-            EnvironmentVariables.PATH = r1codePath;
+            EnvironmentVariables = {
+              PATH = r1codePath;
+              LANG = serviceLocale;
+            };
             StandardOutPath = "${logDir}/r1code.log";
             StandardErrorPath = "${logDir}/r1code.log";
           };
