@@ -263,6 +263,9 @@ let
     fastlane
     mas
     xcodegen
+    # Expo's `expo run:ios` and `pod install` (r1 code mobile); without it
+    # Expo installs CocoaPods through Homebrew on its own.
+    cocoapods
     ollama
     tailscale
   ];
