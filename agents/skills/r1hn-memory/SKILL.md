@@ -39,7 +39,7 @@ the line is not enough.
 
 ## Boundaries
 
-- A company group's session gets its own group's chats only; personal memory
-  and the vault are the personal group's
+- A session outside the assistant's group gets its own group's chats only;
+  the assistant's memory and the vault belong to the assistant's group
 - Memory is written by r1hn (session summaries, proposals the owner
   approves), not by editing these files from a coding task

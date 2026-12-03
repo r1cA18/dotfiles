@@ -923,9 +923,279 @@ def refresh_inventory(home, state):
     return {"mode": "inventory", "failures": 0, **report["inventory"]}
 
 
+def active_r1hn_cwds(home, max_age=7 * 86400):
+    """Read-only scan of r1hn session metadata to protect active/recent session directories."""
+    root = home / ".local/state/r1hn/sessions"
+    if not root.is_dir():
+        return set()
+    now = time.time()
+    protected_dirs = set()
+    for meta_file in root.glob("*/meta.json"):
+        try:
+            data = json.loads(meta_file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        state = str(data.get("state", ""))
+        cwd = data.get("cwd")
+        if not isinstance(cwd, str) or not cwd:
+            continue
+        recent = False
+        try:
+            recent = (now - meta_file.stat().st_mtime) < max_age
+        except OSError:
+            pass
+        if state in {"running", "moving"} or recent:
+            try:
+                protected_dirs.add(Path(cwd).resolve())
+            except OSError:
+                protected_dirs.add(Path(cwd))
+    return protected_dirs
+
+
+def workspace_referenced_paths(paths):
+    """Return resolved target paths of sub-repositories linked from any repos.json workspace."""
+    referenced = set()
+    for candidate in paths:
+        if not (candidate / "repos.json").is_file():
+            continue
+        repos_dir = candidate / "repos"
+        if not repos_dir.is_dir():
+            continue
+        try:
+            for item in repos_dir.iterdir():
+                if item.is_symlink():
+                    try:
+                        referenced.add(item.resolve())
+                    except OSError:
+                        pass
+        except OSError:
+            continue
+    return referenced
+
+
+def directory_size(path):
+    total = 0
+    for root, dirs, files in os.walk(path, followlinks=False):
+        for name in files:
+            try:
+                st = (Path(root) / name).lstat()
+                total += st.st_size
+            except OSError:
+                pass
+    return total
+
+
+def load_archive_log(log_path):
+    entries = []
+    if not log_path.is_file():
+        return entries
+    for line in log_path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            entries.append(json.loads(line))
+        except ValueError:
+            continue
+    return entries
+
+
+def detect_reclone_churn(home, entries, churn_window_days=14):
+    """Flag repositories that were archived and re-cloned within `churn_window_days`."""
+    now = time.time()
+    churn = []
+    seen = set()
+    for entry in reversed(entries):
+        rel = entry.get("path")
+        archived_at = entry.get("archived_at")
+        if not rel or not isinstance(archived_at, (int, float)) or rel in seen:
+            continue
+        seen.add(rel)
+        try:
+            target = inventory_path(home, rel)
+        except RuntimeError:
+            continue
+        if target.exists():
+            age_days = max(0.0, (now - archived_at) / 86400.0)
+            if age_days <= churn_window_days:
+                churn.append({
+                    "code": "reclone_churn",
+                    "path": rel,
+                    "origin_url": entry.get("origin_url"),
+                    "archived_at": archived_at,
+                    "reappeared_within_days": round(age_days, 1),
+                    "detail": f"{rel} was archived and re-cloned within {age_days:.1f}d; consider increasing repo retention",
+                })
+    return churn
+
+
+def render_archived_markdown(entries, churn):
+    def date(value):
+        return datetime.fromtimestamp(value).astimezone().isoformat(timespec="seconds") if value else "unknown"
+
+    def cell(value):
+        return str(value).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("|", "\\|").replace("\n", " ").replace("\r", " ").replace("`", "'")
+
+    lines = ["# Archived workspaces and repositories", "",
+             "Automatic archive removes only clean, pushed, idle checkouts with no ignored local files, active processes, or r1hn sessions.",
+             ""]
+    if churn:
+        lines += ["## Regression warnings (re-clone churn)", ""]
+        for item in churn:
+            lines.append("- " + cell(item["detail"]))
+        lines.append("")
+    lines += [
+        "| Archived at | Host | Kind | Path | Freed | Reason | Restore |",
+        "| --- | --- | --- | --- | --- | --- | --- |",
+    ]
+    for entry in sorted(entries, key=lambda item: item.get("archived_at", 0), reverse=True):
+        freed_mb = entry.get("freed_bytes", 0) / (1024 * 1024)
+        lines.append("| " + " | ".join(map(cell, [
+            date(entry.get("archived_at")),
+            entry.get("host", "unknown"),
+            entry.get("kind", "repo"),
+            entry.get("path", ""),
+            f"{freed_mb:.1f}MiB",
+            entry.get("reason", ""),
+            entry.get("restore_command", ""),
+        ])) + " |")
+    return "\n".join(lines) + "\n"
+
+
+def archive_repositories(report, home, state, apply, retention_days=30, store=None):
+    """Safely archive idle, clean, pushed repositories and workspaces and log why each was removed."""
+    store = store or home / "Develop/developer-cleanup"
+    if not store.parent.is_dir() or store.is_symlink():
+        return {"archived": 0, "archive_candidates": 0, "freed_bytes": 0, "reclone_churn": []}
+    store.mkdir(exist_ok=True, mode=0o700)
+    now = time.time()
+    threshold = max(1, int(retention_days)) * 86400
+    host = os.uname().nodename.split(".")[0]
+    archived_records = []
+    candidates = 0
+    freed_total = 0
+
+    for entry in report.get("repositories", []):
+        obs = entry.get("observation")
+        if not entry.get("review_candidate") or not obs or not obs.get("origin_url"):
+            continue
+        anchors = [obs.get("unchanged_since"), obs.get("directory_changed_at"),
+                   obs.get("last_tracked_file_modified_at"), obs.get("last_tracked_file_changed_at"),
+                   obs.get("directory_created_at")]
+        if not all(value is not None and now - value >= threshold for value in anchors):
+            continue
+        path = inventory_path(home, entry["path"])
+        if not path.is_dir() or path.is_symlink() or kept(path) or protected(path) or protected_project(path):
+            continue
+        candidates += 1
+        origin_url = obs["origin_url"]
+        kind = "workspace" if (path / "repos.json").is_file() else "repo"
+        restore_cmd = (f"workspace clone {origin_url} ~/{entry['path']}" if kind == "workspace"
+                       else f"ghq get {origin_url}")
+        idle_days = int(min(now - value for value in anchors) // 86400)
+        branch = git(path, "symbolic-ref", "--short", "-q", "HEAD").stdout.strip() or "detached"
+        free_gib = shutil.disk_usage(home).free / GIB
+        reason = f"idle_days={idle_days}>={retention_days}, clean, pushed_to_origin, no_ignored_data, no_active_sessions, disk_free={free_gib:.1f}GiB"
+        if not apply:
+            LOG.info("PLAN archive %s %s (%s) restore=%s", kind, entry["path"], reason, restore_cmd)
+            continue
+        # Final pre-removal verification.
+        usage = Usage.read()
+        if usage.busy(path) or git(path, "status", "--porcelain=v1", "-z").stdout:
+            LOG.info("SKIP archive %s: became active or dirty", entry["path"])
+            continue
+        freed = directory_size(path)
+        staging = path.parent / f".developer-cleanup-archive-{os.getpid()}-{int(now)}"
+        try:
+            path.rename(staging)
+            if Usage.read().busy(staging):
+                staging.rename(path)
+                LOG.info("SKIP archive %s: became active after detach", entry["path"])
+                continue
+            shutil.rmtree(staging)
+        except OSError as error:
+            LOG.error("FAILED archive %s: %s", entry["path"], error)
+            if staging.exists() and not path.exists():
+                try:
+                    staging.rename(path)
+                except OSError:
+                    pass
+            continue
+        record = {
+            "archived_at": now,
+            "host": host,
+            "path": entry["path"],
+            "kind": kind,
+            "reason": reason,
+            "origin_url": origin_url,
+            "branch": branch,
+            "head": obs.get("head"),
+            "freed_bytes": freed,
+            "restore_command": restore_cmd,
+        }
+        archived_records.append(record)
+        freed_total += freed
+        LOG.info("ARCHIVED %s %s (%.1fMiB): %s | restore: %s",
+                 kind, entry["path"], freed / (1024 * 1024), reason, restore_cmd)
+
+    log_paths = [store / "archive-log.jsonl"]
+    if state is not None:
+        log_paths.append(state / "archive-log.jsonl")
+    if archived_records:
+        for lp in log_paths:
+            with lp.open("a", encoding="utf-8") as output:
+                os.fchmod(output.fileno(), 0o600)
+                for rec in archived_records:
+                    output.write(json.dumps(rec, ensure_ascii=False) + "\n")
+                output.flush()
+                os.fsync(output.fileno())
+    all_entries = load_archive_log(store / "archive-log.jsonl")
+    churn = detect_reclone_churn(home, all_entries)
+    if all_entries or churn:
+        write_text(store / "archived.md", render_archived_markdown(all_entries, churn))
+    for item in churn:
+        LOG.warning("REGRESSION %s: %s", item["code"], item["detail"])
+    return {
+        "archived": len(archived_records),
+        "archive_candidates": candidates,
+        "freed_bytes": freed_total,
+        "reclone_churn": churn,
+    }
+
+
+def ecosystem_report(home, state):
+    """Unified observability summary: cleanup, archived repos, re-clone churn and r1hn telemetry."""
+    store = home / "Develop/developer-cleanup"
+    archive_entries = load_archive_log(store / "archive-log.jsonl")
+    churn = detect_reclone_churn(home, archive_entries)
+    summary = {
+        "host": os.uname().nodename.split(".")[0],
+        "disk_free_gib": round(shutil.disk_usage(home).free / GIB, 1),
+        "latest_cleanup": read_json(state / "latest-summary.json") if (state / "latest-summary.json").is_file() else None,
+        "archive": {
+            "total_archived": len(archive_entries),
+            "total_freed_mib": round(sum(e.get("freed_bytes", 0) for e in archive_entries) / (1024 * 1024), 1),
+            "recent": archive_entries[-5:],
+            "reclone_churn": churn,
+        },
+        "r1hn_telemetry": None,
+    }
+    if shutil.which("r1hn"):
+        try:
+            proc = subprocess.run(["r1hn", "telemetry", "--since", "7d", "--json"],
+                                  text=True, capture_output=True, timeout=10, check=False)
+            if proc.returncode == 0 and proc.stdout.strip():
+                summary["r1hn_telemetry"] = json.loads(proc.stdout)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            pass
+    return summary
+
+
 def repository_report(paths, home, topology=None):
     """Inventory only. Cached remote refs do not prove that a clone can be removed."""
     usage = Usage.read()
+    r1hn_cwds = active_r1hn_cwds(home)
+    ws_refs = workspace_referenced_paths(topology if topology is not None else paths)
     common_states, entries = {}, []
 
     checked = git_output
@@ -937,6 +1207,7 @@ def repository_report(paths, home, topology=None):
                 entry["reasons"] = ["protected_project"]
                 entries.append(entry)
                 continue
+            resolved_path = path.resolve()
             common = checked(path, "rev-parse", "--path-format=absolute", "--git-common-dir").strip()
             git_dir = checked(path, "rev-parse", "--absolute-git-dir").strip()
             if common not in common_states:
@@ -959,6 +1230,8 @@ def repository_report(paths, home, topology=None):
                 "other_worktrees": worktrees != 1,
                 "no_origin": origin.returncode != 0 or not origin.stdout.strip(),
                 "active_project": usage.busy(path),
+                "r1hn_session_active": any(inside(cwd, resolved_path) or inside(resolved_path, cwd) for cwd in r1hn_cwds),
+                "workspace_referenced": resolved_path in ws_refs,
                 "nested_repository": any(other != path and (inside(other, path) or inside(path, other))
                                          for other in (topology if topology is not None else paths)),
             }
@@ -976,7 +1249,7 @@ def repository_report(paths, home, topology=None):
     return report
 
 
-def cleanup(home, apply, monitor=False, state=None):
+def cleanup(home, apply, monitor=False, state=None, archive_repos=False, repo_retention_days=30):
     free_before = shutil.disk_usage(home).free
     pressure = free_before < LOW_FREE
     retention = PRESSURE_RETENTION if pressure else RETENTION
@@ -1082,6 +1355,11 @@ def cleanup(home, apply, monitor=False, state=None):
         report = attempt(lambda: repository_report(repos, home))
         if report is not None and state is not None:
             attempt(lambda: update_inventory(report, home))
+            if archive_repos:
+                archive_stats = attempt(lambda: archive_repositories(
+                    report, home, state, apply, retention_days=repo_retention_days))
+                if archive_stats is not None:
+                    stats["archive"] = archive_stats
             attempt(lambda: write_json(state / "repo-report.json", report))
 
     # Never start a VM or follow a remote Docker context during scheduled cleanup.
@@ -1115,14 +1393,22 @@ def cleanup(home, apply, monitor=False, state=None):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--apply", action="store_true", help="Perform cleanup (default: dry-run)")
+    parser.add_argument("--archive-repos", action="store_true",
+                        help="Archive clean, pushed, idle repositories/workspaces and write audit log")
+    parser.add_argument("--repo-retention-days", type=int, default=30,
+                        help="Idle days before a clean pushed repository becomes eligible for archive (default: 30)")
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--monitor", action="store_true", help="Only check capacity and reclaim aged Rust output below 100GiB")
     modes.add_argument("--inventory-only", action="store_true", help="Update the durable inventory of known clone candidates without cleanup")
+    modes.add_argument("--report", action="store_true", help="Print unified ecosystem storage, archive, churn and r1hn telemetry report as JSON")
     args = parser.parse_args()
     home = Path.home()
     state = home / ".local/state/developer-cleanup"
     state.mkdir(parents=True, exist_ok=True, mode=0o700)
     os.umask(0o077)
+    if args.report:
+        print(json.dumps(ecosystem_report(home, state), ensure_ascii=False, indent=2))
+        return 0
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s",
                         handlers=[logging.StreamHandler(sys.stdout), RotatingFileHandler(
                             state / "cleanup.log", maxBytes=2_000_000, backupCount=3)])
@@ -1132,9 +1418,14 @@ def main():
         except BlockingIOError:
             LOG.info("SKIP another cleanup is running")
             return 0
-        LOG.info("START mode=%s monitor=%s inventory=%s", "apply" if args.apply else "dry-run", args.monitor, args.inventory_only)
+        LOG.info("START mode=%s monitor=%s inventory=%s archive_repos=%s retention_days=%s",
+                 "apply" if args.apply else "dry-run", args.monitor, args.inventory_only,
+                 args.archive_repos, args.repo_retention_days)
         try:
-            stats = refresh_inventory(home, state) if args.inventory_only else cleanup(home, args.apply, args.monitor, state)
+            stats = (refresh_inventory(home, state) if args.inventory_only else
+                     cleanup(home, args.apply, args.monitor, state,
+                             archive_repos=args.archive_repos,
+                             repo_retention_days=args.repo_retention_days))
         except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
             LOG.error("FAILED %s", error)
             return 1

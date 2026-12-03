@@ -443,6 +443,18 @@ direnv allow
 `.envrc` の扱いはプロジェクトごとに決める。必要ならローカル or リポジトリの `.gitignore` で管理する。
 詳細: [docs/guides/project-env.md](guides/project-env.md)
 
+## エコシステム全体の責務分離
+
+r1エコシステムは3つのリポジトリで責務を分離し、相互の内部状態を直接書き換えない。
+
+| リポジトリ                    | 責務                                                                                                                                                                                | 主な出力・観測ログ                                                                                                             |
+| ----------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| `r1-harness` (`r1hn`/`r1hnd`) | 制御プレーンと分散実行基盤(アカウント・グループ・worker負荷/能力観測・`worker_exec`オフロード・双方向`worker_handoff`・マルチリポworkspace転送・`r1app` MCP・ACPスラッシュコマンド) | `$XDG_STATE_HOME/r1hn/telemetry/events.jsonl` (`r1hn telemetry` / `ecosystem_metrics`)                                         |
+| `dotfiles`                    | 宣言的ホスト構成(Nix)・`workspace` CLI・端末ストレージ/workspaceライフサイクル(`developer-cleanup`)・エージェント向け共通スキル/ルール                                              | `~/.local/state/developer-cleanup/archive-log.jsonl`・`~/Develop/developer-cleanup/archived.md` (`developer-cleanup --report`) |
+| `r1-code` / `r1-mobile`       | 対話UIクライアント(スレッド・プレビュー・モバイル操作)。バックエンド操作は`r1hnd`のHTTP/ACP API経由のみ                                                                             | 各クライアントのUI表示                                                                                                         |
+
+グループはすべてのworkerで対等に扱い、特定の用途名(会社/個人)を理由にしたハードコード制限を置かない。端末間の分離はアカウントログインと明示設定(`[worker] stay_groups`)のみで行う。
+
 ## 既存ドキュメント
 
 詳細な運用方法は以下を参照：

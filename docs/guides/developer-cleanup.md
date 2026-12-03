@@ -12,18 +12,18 @@ CPUはNice 10で低優先度にする。I/Oは標準設定にする。
 
 ## 対象と保持条件
 
-| 対象                           | 処理                                                                                                                   |
-| ------------------------------ | ---------------------------------------------------------------------------------------------------------------------- |
-| Rust `target`                  | merged PRのprojectは1日保持。通常7日保持。空き100GiB未満では3日以上未更新の非稼働生成物を掃除して空き150GiBを目指す    |
-| `node_modules` `.next` `.venv` | 日次。14日保持。空き100GiB未満では7日。条件は下記                                                                      |
-| Xcode DerivedData              | 日次。`~/Library/Developer/Xcode/DerivedData`の項目ごとに14日保持。MobileAndonは対象外                                 |
-| Nix user profile               | 日次。最低5世代と30日以内の世代を保持。store GCとdirenv root削除は行わない                                             |
-| uv                             | 日次。uvが動いていなければ`uv cache prune`で不要cacheを整理                                                            |
-| pnpm                           | 日次。`pnpm store prune`でどのprojectも参照しないpackageを整理                                                         |
-| Cargo home                     | 日次。Rust buildが動いていなければ`cargo-cache --autoclean`で展開済みsourceとgit checkoutを削除。取得済みarchiveは残す |
-| OrbStack build cache           | 日次。7日以上未使用のcacheを対象に10GiBを目安とするGC                                                                  |
-| Docker dangling images         | 日次。作成から30日以上のdangling imageを整理                                                                           |
-| Git clone・worktree            | 日次の読み取り専用report。checkoutとbranchは削除しない                                                                 |
+| 対象                           | 処理                                                                                                                              |
+| ------------------------------ | --------------------------------------------------------------------------------------------------------------------------------- |
+| Rust `target`                  | merged PRのprojectは1日保持。通常7日保持。空き100GiB未満では3日以上未更新の非稼働生成物を掃除して空き150GiBを目指す               |
+| `node_modules` `.next` `.venv` | 日次。14日保持。空き100GiB未満では7日。条件は下記                                                                                 |
+| Xcode DerivedData              | 日次。`~/Library/Developer/Xcode/DerivedData`の項目ごとに14日保持。MobileAndonは対象外                                            |
+| Nix user profile               | 日次。最低5世代と30日以内の世代を保持。store GCとdirenv root削除は行わない                                                        |
+| uv                             | 日次。uvが動いていなければ`uv cache prune`で不要cacheを整理                                                                       |
+| pnpm                           | 日次。`pnpm store prune`でどのprojectも参照しないpackageを整理                                                                    |
+| Cargo home                     | 日次。Rust buildが動いていなければ`cargo-cache --autoclean`で展開済みsourceとgit checkoutを削除。取得済みarchiveは残す            |
+| OrbStack build cache           | 日次。7日以上未使用のcacheを対象に10GiBを目安とするGC                                                                             |
+| Docker dangling images         | 日次。作成から30日以上のdangling imageを整理                                                                                      |
+| Git clone・worktree            | 日次。安全条件をすべて満たし保持期間(macOS 30日 / Linux 60日)を超過した未使用checkoutを自動アーカイブし理由と復元手順をログへ記録 |
 
 Rust `target`と依存の生成物の探索範囲は`~/Develop`・`~/Workspaces`・`~/orca/workspaces`とagentのscratchpad`/private/tmp/claude-<uid>`。
 scratchpadのcloneはclone reportに含めない。
@@ -246,6 +246,24 @@ Xcodeの画面・UDIDを指定しないsimulator向け`xcodebuild`・`simctl`の
 確認は毎時の処理で行うため1時間未満の間隔で断続的に使う端末は未使用と判定される場合がある。
 MobileAndonを含む名前の端末は停止しない。
 Simulator.appで人が操作しているだけの端末は使用中として検出できない。
+
+## 自動アーカイブと監査ログ・効果計測
+
+`--archive-repos`が有効な日次実行では、以下の安全条件をすべて満たした未使用リポジトリ・workspaceのみ端末から削除(アーカイブ)する。
+
+- `dirty`・未pushローカルコミット・`stash`・他worktree・`ignored_data`(`.env`等)・`no_origin`・稼働中プロセス・`.developer-cleanup-keep`・`MobileAndon`のいずれにも該当しないこと
+- `r1hn`の実行中または直近7日以内のセッションが`cwd`として参照していないこと(`r1hn_session_active`)
+- 生存中の`repos.json` workspaceからsymlink参照されているサブrepoでないこと(`workspace_referenced`)
+- 保持日数(`dotfiles.developerCleanup.archiveRepos.retentionDays`: macOS 30日 / Linux 60日)を超過していること
+
+削除ごとに`~/.local/state/developer-cleanup/archive-log.jsonl`と`~/Develop/developer-cleanup/archived.md`へ、削除日時・ホスト・理由(`idle_days`・空き容量等)・`origin_url`・HEAD・解放容量・復元コマンド(`ghq get ...`または`workspace clone ...`)を記録する。
+アーカイブ後14日以内に同じリポジトリが再クローンされた場合は`reclone_churn`回帰警告として記録し、保持期間が短すぎないかを検知できる。
+
+エコシステム全体の統合レポートは次のコマンドで取得できる。
+
+```bash
+developer-cleanup --report
+```
 
 ## 個別適用と検証
 
