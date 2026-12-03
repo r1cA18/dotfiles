@@ -301,17 +301,17 @@
         ]
       },
       "locked": {
-        "lastModified": 1796269593,
-        "narHash": "sha256-gf4tJGXgvI7qL/d1Psh/FYEORf87IMN99REG6WgIwsA=",
+        "lastModified": 1796272579,
+        "narHash": "sha256-UgnC9thKwlSWHlj8K5lDMNDlZDxEtCP2jk0rslZhEew=",
         "ref": "main",
-        "rev": "39d0eff2bec10bc628d54db1afccb7601698b65f",
-        "revCount": 736,
+        "rev": "a370b0507e9916b1cb979a37910161b14f80ed3d",
+        "revCount": 738,
         "type": "git",
         "url": "https://github.com/r1cA18/r1-harness.git"
       },
       "original": {
         "ref": "main",
-        "rev": "39d0eff2bec10bc628d54db1afccb7601698b65f",
+        "rev": "a370b0507e9916b1cb979a37910161b14f80ed3d",
         "type": "git",
         "url": "https://github.com/r1cA18/r1-harness.git"
       }
