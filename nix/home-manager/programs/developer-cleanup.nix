@@ -6,7 +6,13 @@
 }:
 let
   inherit (pkgs.stdenv.hostPlatform) isDarwin isLinux;
+  cfg = config.dotfiles.developerCleanup;
   stateDir = "${config.home.homeDirectory}/.local/state/developer-cleanup";
+  archiveArgs = lib.optionals cfg.archiveRepos.enable [
+    "--archive-repos"
+    "--repo-retention-days"
+    (toString cfg.archiveRepos.retentionDays)
+  ];
   cleanup = pkgs.writeShellApplication {
     name = "developer-cleanup";
     runtimeInputs = [
@@ -31,6 +37,19 @@ let
   };
 in
 {
+  options.dotfiles.developerCleanup.archiveRepos = {
+    enable = lib.mkOption {
+      type = lib.types.bool;
+      default = true;
+      description = "Archive clean, pushed, idle repositories/workspaces and write audit logs.";
+    };
+    retentionDays = lib.mkOption {
+      type = lib.types.int;
+      default = if isDarwin then 30 else 60;
+      description = "Idle days before a clean pushed repository becomes eligible for archive.";
+    };
+  };
+
   config = lib.mkMerge [
     {
       home = {
@@ -48,7 +67,7 @@ in
           Unit.Description = "Remove idle developer build output and unused package caches";
           Service = {
             Type = "oneshot";
-            ExecStart = "${cleanup}/bin/developer-cleanup --apply";
+            ExecStart = "${cleanup}/bin/developer-cleanup --apply ${lib.concatStringsSep " " archiveArgs}";
             Nice = 10;
             IOSchedulingClass = "idle";
           };
@@ -79,7 +98,8 @@ in
           ProgramArguments = [
             "${cleanup}/bin/developer-cleanup"
             "--apply"
-          ];
+          ]
+          ++ archiveArgs;
           StartCalendarInterval = {
             Hour = 1;
             Minute = 0;

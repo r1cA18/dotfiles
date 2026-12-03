@@ -224,7 +224,7 @@ r1 codeはr1hn gatewayだけを持つcoding host(private repo `r1cA18/r1-code`)�
 | ---------------------------- | --------------------------------------------------------------------------------------- |
 | repo・既存worktreeを開く     | `r1code project add <path>`で既存directoryを登録                                        |
 | task用worktreeを作る         | r1 codeの新規threadでworktreeを選択                                                     |
-| agentと会話する              | r1 codeのthreadでr1hnのgroupを選択。会社repoは公式CLIから起動                           |
+| agentと会話する              | r1 codeのthreadでr1hnのgroupを選択                                                      |
 | accountを追加する            | `r1hn account login`で登録し`r1hn account list --check`で確認                           |
 | 別hostにtaskを渡す           | `r1hn worker list`でworkerを選び`r1hn dispatch --to <worker> --cwd <worktree> "<task>"` |
 | 進捗を見る                   | `r1hn session watch <id>`                                                               |
@@ -237,8 +237,11 @@ Orcaの実行中sessionは終了までOrcaで扱う。個人ClaudeのCLI transcr
 Codexでは作業directoryが不明な履歴も`--cwd`の結果に入る。会社の履歴も存在し得る
 homeでは、引き継ぎたいsessionを公式CLIで個別に再開する。
 続きの作業はr1 codeでthreadを作り、branch・次の操作・未検証点を短く渡す。
-別hostへ渡す前に、taskごとのworktreeとgroupを確認する。会社repoのbranchや履歴は
-個人groupへ渡さない。
+別hostへ渡す前に、taskごとのworktreeとgroupを確認する。あるgroupのbranchや履歴を
+別groupへ混ぜない。
+単発ビルドや重いコマンドだけのオフロードには`r1hn exec --to auto "<cmd>"`、
+エコシステムの動作計測には`r1hn telemetry --since 7d`を使う。
+r1 code上では`/workers`・`/move <worker> [model]`・`/offload <worker|auto> <cmd>`が使える。
 
 ### serverのbuild
 

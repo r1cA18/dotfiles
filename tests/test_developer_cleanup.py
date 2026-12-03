@@ -1003,6 +1003,66 @@ class CleanupTests(unittest.TestCase):
         self.assertNotIn(["cargo-cache", "--autoclean"], [call.args[0] for call in run.call_args_list])
         self.assertEqual(result["skipped"]["cargo_running"], 1)
 
+    def test_r1hn_session_and_workspace_links_protect_repositories(self):
+        repo = self.repo("protected-by-r1hn")
+        sub = self.repo("linked-subrepo")
+        ws = self.repo("parent-ws")
+        (ws / "repos.json").write_text('{"sub": "https://example.invalid/linked-subrepo.git"}\n')
+        (ws / "repos").mkdir()
+        (ws / "repos/sub").symlink_to(sub, target_is_directory=True)
+        meta_dir = self.root / ".local/state/r1hn/sessions/sess-1"
+        meta_dir.mkdir(parents=True)
+        (meta_dir / "meta.json").write_text(json.dumps({"state": "running", "cwd": str(repo)}))
+        with patch.object(cleanup.Usage, "read", return_value=self.idle):
+            report = cleanup.repository_report([repo, sub, ws], self.root)
+        by_path = {entry["path"]: entry for entry in report["repositories"]}
+        self.assertIn("r1hn_session_active", by_path["Develop/protected-by-r1hn"]["reasons"])
+        self.assertFalse(by_path["Develop/protected-by-r1hn"]["review_candidate"])
+        self.assertIn("workspace_referenced", by_path["Develop/linked-subrepo"]["reasons"])
+        self.assertFalse(by_path["Develop/linked-subrepo"]["review_candidate"])
+
+    def test_archive_repositories_removes_aged_clean_repo_logs_reason_and_detects_churn(self):
+        old_repo = self.repo("idle-clean")
+        env_repo = self.repo("has-env")
+        (env_repo / ".gitignore").write_text(".env\n")
+        self.git(env_repo, "add", ".gitignore")
+        self.git(env_repo, "commit", "-qm", "ignore env")
+        self.git(env_repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+        (env_repo / ".env").write_text("SECRET=1\n")
+
+        state = self.root / ".local/state/developer-cleanup"
+        state.mkdir(parents=True)
+        old_ts = time.time() - 45 * 86400
+        with patch.object(cleanup.Usage, "read", return_value=self.idle):
+            report = cleanup.repository_report([old_repo, env_repo], self.root)
+            cleanup.update_inventory(report, self.root)
+            # Backdate observation anchors to simulate 45 days of idleness.
+            for entry in report["repositories"]:
+                obs = entry.get("observation")
+                if obs:
+                    for key in ("unchanged_since", "directory_changed_at",
+                                "last_tracked_file_modified_at", "last_tracked_file_changed_at",
+                                "directory_created_at"):
+                        obs[key] = old_ts
+            result = cleanup.archive_repositories(report, self.root, state, apply=True, retention_days=30)
+
+        self.assertEqual(result["archived"], 1)
+        self.assertFalse(old_repo.exists())
+        self.assertTrue(env_repo.exists())
+        log_entries = cleanup.load_archive_log(state / "archive-log.jsonl")
+        self.assertEqual(len(log_entries), 1)
+        self.assertEqual(log_entries[0]["path"], "Develop/idle-clean")
+        self.assertIn("idle_days=", log_entries[0]["reason"])
+        self.assertEqual(log_entries[0]["restore_command"], "ghq get https://example.invalid/project.git")
+        archived_md = (self.root / "Develop/developer-cleanup/archived.md").read_text()
+        self.assertIn("Develop/idle-clean", archived_md)
+
+        # Simulating re-clone within 14 days must trigger reclone_churn regression warning.
+        old_repo.mkdir(parents=True)
+        churn = cleanup.detect_reclone_churn(self.root, log_entries, churn_window_days=14)
+        self.assertEqual(len(churn), 1)
+        self.assertEqual(churn[0]["code"], "reclone_churn")
+
 
 def shutil_usage(gib):
     from collections import namedtuple
