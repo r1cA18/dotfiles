@@ -44,7 +44,7 @@ let
   r1codeHome = "${home}/.r1code";
   # The revision of r1cA18/r1-code that `r1code-build` builds by default.
   r1codeRepo = "git@github.com:r1cA18/r1-code.git";
-  r1codeRev = "5ce9da4370333269a679a26bede14a04e6a26840";
+  r1codeRev = "b22506e9ccf8a244d7772ca54a8de3243f51bab7";
   ledger = "${config.xdg.configHome}/r1hn/accounts.toml";
   logDir = "${home}/Library/Logs/r1hn";
   # The r1 code desktop app keeps its settings in `~/.r1code`, the home it
@@ -65,6 +65,7 @@ let
   primary = cfg.role == "primary";
   managedSettings = {
     worker.role = cfg.role;
+    fallback.wait_for_reset = true;
     jobs = {
       enabled = primary;
       dir = "~/vault/40_AI/r1/jobs";
