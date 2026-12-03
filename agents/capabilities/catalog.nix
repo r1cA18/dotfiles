@@ -311,37 +311,12 @@ let
         };
       };
     };
-    olympus = {
-      kind = "mcp";
-      tier = "baseline";
-      tags = [ "personal" ];
-      description = "Olympus life management, served from the Linux server";
-      source = "olympus apps/mcp";
-      hosts = [ "linux" ];
-      mcp.local = {
-        command = lib.getExe pkgs.bun;
-        args = [
-          "run"
-          "/home/r1ca18/Develop/github.com/r1cA18/olympus/apps/mcp/src/index.ts"
-        ];
-      };
-      mcp.remote = {
-        command = "/usr/bin/ssh";
-        args = [
-          "-T"
-          "homelab"
-          "/home/r1ca18/.nix-profile/bin/bun"
-          "run"
-          "/home/r1ca18/Develop/github.com/r1cA18/olympus/apps/mcp/src/index.ts"
-        ];
-      };
-    };
     # r1-life holds the owner's Google tokens on the Linux server (private
     # repository checkout, bun install done there); agents get only its MCP
     # bearer. Its stdio shim forwards to r1-life's HTTP endpoint and reads the
     # bearer from the file --token names: a path, never the value. Put the
-    # token there (mode 0600) by hand. Other hosts reach it over ssh like
-    # olympus; the remote shell expands $HOME.
+    # token there (mode 0600) by hand. Other hosts reach its stdio shim
+    # over ssh; the remote shell expands $HOME.
     r1-life-mcp = {
       kind = "mcp";
       tier = "catalog";

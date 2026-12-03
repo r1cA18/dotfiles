@@ -137,7 +137,7 @@ skill・MCP server・plugin・CLI toolは`agents/capabilities/catalog.nix`に1 e
 - `tier = "catalog"`: 一覧と提案だけ。projectごとに`r1hn capability enable ID --project .`で有効にする
 - `tier = "off"`: 一覧だけ。sourceにあるが未分類のskillは自動でここに入る
 - tierの変更はrebuild不要: `r1hn capability enable|disable|reset ID`。所有者の設定はsessionから変更できない
-- `hosts = [ "mac" ]`のMCPは他のhostで`mcp.remote`を使う。Asideは`aside mcp --host remote`、olympusはsshで届く
+- `hosts = [ "mac" ]`のMCPは他のhostで`mcp.remote`を使う。Asideは`aside mcp --host remote`で接続する。Linux側のr1-life MCPはstdio shimをsshで起動する
 - secretはreferenceだけを書く(`env:NAME`、`file:PATH`、`op://...`)。値を書くとevalが失敗する
 
 ### 投影
