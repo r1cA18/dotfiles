@@ -103,7 +103,7 @@
     # (the capabilities Home Manager module, the r1hn package and the r1hnd
     # service). Where it cannot be fetched, as in CI, `scripts/check full`
     # evaluates the hosts with the stand-in nix/ci/r1hn-stub instead.
-    r1hn.url = "git+https://github.com/r1cA18/r1-harness.git?ref=main&rev=beec612f6131cd7011677f13789a56d59ea6c0a1";
+    r1hn.url = "git+https://github.com/r1cA18/r1-harness.git?ref=main&rev=8c3c993a52e1e32bd2a8140a5d238c1aae9bb970";
     r1hn.inputs.nixpkgs.follows = "nixpkgs";
   };
 
