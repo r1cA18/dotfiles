@@ -8,4 +8,7 @@
     # writer of the vault.
     ../programs/r1hnd-service.nix
   ];
+
+  # `r1code-deploy --all` deploys here, then on homelab.
+  dotfiles.r1hn.serve.deployPeers = [ "homelab" ];
 }
