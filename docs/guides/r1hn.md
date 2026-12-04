@@ -128,7 +128,7 @@ OpenCodeやpiを、r1hnのmodel gatewayだけをproviderとして起動する。
 - dshを優先するgroupでは`r1hn model priority set dsh --group G`を実行する
 - r1hndはdshを`--profile acp`で起動する。providerの設定はそのhomeの`profiles/acp/cordis.patch.yml`にも必要である。`web`と`tui`のpatchだけでは足りない
 - homelabとMacでは`nix/home-manager/programs/r1hnd-service.nix`がr1hndと`r1code`を置く。homelabはsystemd user service、Macはlaunchd agent(`org.dotfiles.r1hnd`と`org.dotfiles.r1code`)である
-- r1hndは`~/.config/r1hn/accounts.toml`が、`r1code`はそれに加えて`r1code-build`のbuildがあるときだけ起動する
+- r1hndは`~/.config/r1hn/accounts.toml`があるときだけ起動する。`r1code`はそれに加えて`r1code-deploy`のreleaseが要る
 - ファイルを用意した後に一度起動する。homelabは`systemctl --user start r1hnd r1code`、Macは`launchctl kickstart gui/$(id -u)/org.dotfiles.r1hnd`と`.../org.dotfiles.r1code`
 - logはhomelabが`journalctl --user -u r1hnd`と`-u r1code`、Macが`~/Library/Logs/r1hn/`
 - Macのlaunchd agentは失敗終了だけを再起動する。入力が無いときのwrapperは0で終わるので再起動を繰り返さない。consoleの再起動(exit 75)は`R1HN_SUPERVISED=1`とKeepAliveで動く
@@ -243,17 +243,46 @@ homeでは、引き継ぎたいsessionを公式CLIで個別に再開する。
 エコシステムの動作計測には`r1hn telemetry --since 7d`を使う。
 r1 code上では`/workers`・`/move <worker> [model]`・`/offload <worker|auto> <cmd>`が使える。
 
-### serverのbuild
+### serverのdeploy
 
 ```bash
-r1code-build
+r1code-deploy                 # このhostにr1codeRevをdeployする
+r1code-deploy --all           # このhostの後にhomelabへssh経由で同じrevをdeployする
+r1code-deploy --host homelab  # homelabだけ
+r1code-deploy ~/path/to/r1-code    # checkoutのcommit済みHEAD
+r1code-deploy --rev <rev>     # remoteのrevision
+r1code-deploy --rollback      # 1つ前のreleaseへ戻す。buildしない
+r1code-deploy --status        # current・previous・pin・release一覧・応答中のversion
 ```
 
-- 引数なしでは`~/.local/share/r1code/src`へ`git@github.com:r1cA18/r1-code.git`をcloneする。`r1hnd-service.nix`の`r1codeRev`をdetachでcheckoutしてbuildする
-- 新しいrevisionを使うときは`r1codeRev`を更新してapplyする。その後に各hostで`r1code-build`を実行する
-- 引数にcheckoutを渡すとそのHEADをbuildする。未commitの変更があると止まる
-- buildの後は表示された再起動commandを実行する
+- 本体は`nix/home-manager/programs/r1code-deploy.sh`である。`r1hnd-service.nix`がpathとserviceを渡す。testは`tests/r1code-deploy.test.ts`
+- `~/.local/share/r1code/repo`に`git@github.com:r1cA18/r1-code.git`をcloneする。revisionごとに`releases/<rev12>`へgit worktreeを作り`pnpm install --frozen-lockfile`と`vp run --filter r1code build`を実行する
+- 一度buildしたreleaseは作り直さない。動作中のreleaseを上書きしない
+- buildの後に`bin.mjs --version`が動くことを確かめる
+- `current`と`previous`はsymlinkである。`current`はrename 1回で切り替える。serviceは`current/apps/server/dist/bin.mjs`を動かす
+- 新しいrevisionを使うときは`r1codeRev`を更新してapplyする。その後にMacで`r1code-deploy --all`を実行する。applyはbuildしない
+- checkoutは未commitの変更があると止まる。`--all`と`--host`ではpeerへ`--rev <sha>`を渡す。そのcommitは先にremoteへpushする
 - 同じport 3773を使うのでTailscale Serveの割り当て(homelabの8447)はそのまま使える
+- peerは`dotfiles.r1hn.serve.deployPeers`に書く。Mac(`rmb.nix`)は`homelab`を持つ
+
+health checkとrollback:
+
+1. `current`を切り替えてserviceを再起動する。Macは`launchctl kickstart -k`でhomelabは`systemctl --user restart`
+2. `~/.r1code/userdata/server-runtime.json`のpidが再起動前と変わるのを待つ
+3. そのfileの`origin`へenvironment descriptor(`/.well-known/r1code/environment`か改名前の`/.well-known/t3/environment`)を問い合わせる。`serverVersion`が返れば成功とする。versionが`<version>+<rev>`の形ならrevも照合する
+4. 120秒(`R1CODE_DEPLOY_HEALTH_TIMEOUT`)以内に答えなければ`current`と`previous`を元に戻して再起動する。失敗したreleaseは調査用に残す
+5. 成功したら`current`・`previous`と新しい順に3つ(`R1CODE_DEPLOY_KEEP`)のreleaseを残す。それより古いものは消す
+
+state DBのbackup:
+
+- 動作中のrevisionと新しいrevisionで`apps/server/src/persistence/Migrations`が違うときは切り替える前に`~/.r1code/userdata/statev2.sqlite`を`sqlite3 .backup`で写す。判定できないときと`current`が無いときも写す
+- 写し先は`~/.local/share/r1code/backups/statev2-<日時>-<旧rev>.sqlite`である。新しい3つを残す
+- migrationは前進のみである。古いserverは新しいmigrationが記録されたDBでも起動するので`--rollback`はDBを戻さない。戻すときはserviceを止めてbackupを`statev2.sqlite`へ写す
+
+以前の`r1code-build`は`~/.local/share/r1code/src`をその場でbuildし`current`をそこへ向けていた。
+
+- 最初の`r1code-deploy`は`src`を`previous`にするので`--rollback`で戻れる
+- `src`はpruneの対象外である。新しいreleaseで動くことを確かめた後に手で消す
 
 ### T3からのdata移行
 
@@ -282,7 +311,7 @@ r1 codeは`~/.t3`を読まない。hostごとに一度だけ手で移す。手�
    [ -f ~/.config/t3-r1hn/env ] && sed 's/^T3CODE_/R1CODE_/' ~/.config/t3-r1hn/env > ~/.config/r1code/env && chmod 600 ~/.config/r1code/env
    ```
 
-6. `r1code-build`を実行する。表示された再起動commandで起動する
+6. `r1code-deploy`を実行する。serviceを再起動し応答を確かめる
 7. thread一覧とpairing済みclientを確かめる。`environment-id`と`secrets`を写すのでpairingはそのまま使える
 
 - `runtime/`・`caches/`・`logs/`・`worktrees/`は写さない。threadの古いworktreeは`~/.t3/worktrees/`のpathのまま使える
@@ -317,6 +346,9 @@ desktop appは通常は内蔵serverを起動する。
 `r1hnd-service.nix`のactivationが`~/.r1code/userdata/desktop-settings.json`の`localEnvironmentEnabled`を毎回falseにする。
 falseのdesktopは内蔵serverを起動せず、pairingで追加したenvironmentだけを使う。
 appは`r1code` serviceと同じ`~/.r1code`をhomeにするが、serverはserviceだけが動かす。
+
+appとserverの分離(次の段階)で、appは同梱serverを持たないclientになる。
+そのときに`desktopClientOnly`のactivationと`r1code-desktop-build`を外し、appの更新の仕組みに置き換える。
 
 desktopへのenvironmentの追加:
 
