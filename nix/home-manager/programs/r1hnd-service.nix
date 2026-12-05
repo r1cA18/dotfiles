@@ -11,7 +11,7 @@
 # login is harmless:
 #
 # - r1hnd needs the ledger `~/.config/r1hn/accounts.toml`
-# - r1code needs a build made by `r1code-build` and the ledger
+# - r1code needs a release made by `r1code-deploy` and the ledger
 #
 # Linux checks a Condition when a unit starts; macOS runs a wrapper that exits
 # 0 when an input is missing, and KeepAlive restarts only a failed exit. After
@@ -34,7 +34,7 @@ let
   r1hn = inputs.r1hn.packages.${pkgs.stdenv.hostPlatform.system}.r1hn;
   node = pkgs.nodejs_26;
   home = config.home.homeDirectory;
-  # The build `r1code-build` points this at; the service runs it.
+  # `r1code-deploy` points `current` at a release; the service runs it.
   r1codeRoot = "${config.xdg.dataHome}/r1code";
   r1codeBin = "${r1codeRoot}/current/apps/server/dist/bin.mjs";
   r1codeEnvFile = "${config.xdg.configHome}/r1code/env";
@@ -42,7 +42,7 @@ let
   # worktree `r1code pair` would otherwise look for a dev server in the
   # worktree's own `.r1code` (upstream's `bun dev` behaviour).
   r1codeHome = "${home}/.r1code";
-  # The revision of r1cA18/r1-code that `r1code-build` builds by default.
+  # The revision of r1cA18/r1-code that `r1code-deploy` deploys by default.
   r1codeRepo = "git@github.com:r1cA18/r1-code.git";
   r1codeRev = "b22506e9ccf8a244d7772ca54a8de3243f51bab7";
   ledger = "${config.xdg.configHome}/r1hn/accounts.toml";
@@ -119,53 +119,37 @@ let
     ]
   );
 
-  restartHint =
-    if isDarwin then
-      "launchctl kickstart -k gui/$(id -u)/${launchdLabel "r1code"}"
-    else
-      "systemctl --user restart r1code";
-
-  # Build r1 code and make it the one the service runs. Without an argument it
-  # builds `r1codeRev` in its own clone; with one it builds that checkout's
-  # HEAD, which must be committed so a build names one revision.
-  r1codeBuild = pkgs.writeShellApplication {
-    name = "r1code-build";
+  # Build a revision of r1 code into its own release, switch the service to
+  # it, check that it answers and go back when it does not. The logic is in
+  # r1code-deploy.sh; docs/guides/r1hn.md has the usage.
+  deployService = if isDarwin then "launchd:${launchdLabel "r1code"}" else "systemd:r1code";
+  r1codeDeploy = pkgs.writeShellApplication {
+    name = "r1code-deploy";
     runtimeInputs = [
       node
       pkgs.pnpm
       pkgs.git
       pkgs.coreutils
+      pkgs.findutils
+      pkgs.curl
+      pkgs.jq
+      pkgs.sqlite
     ];
     text = ''
-      if [ $# -gt 0 ]; then
-        src=$(cd "$1" && pwd)
-      else
-        src=${r1codeRoot}/src
-        if [ ! -d "$src/.git" ]; then
-          git clone ${r1codeRepo} "$src"
-        fi
-        git -C "$src" fetch --quiet origin
-        git -C "$src" checkout --quiet --detach ${r1codeRev}
-      fi
-      cd "$src"
-      if [ -n "$(git status --porcelain)" ]; then
-        echo "r1code-build: $src has uncommitted changes" >&2
-        exit 1
-      fi
-      pnpm install --frozen-lockfile
-      pnpm exec vp run --filter r1code build
-      test -f apps/server/dist/bin.mjs
-      mkdir -p ${r1codeRoot}
-      ln -sfn "$src" ${r1codeRoot}/current
-      echo "r1code-build: built $(git rev-parse --short HEAD)"
-      echo "restart with: ${restartHint}"
-    '';
+      R1CODE_DEPLOY_ROOT=${lib.escapeShellArg r1codeRoot}
+      R1CODE_DEPLOY_STATE_HOME=${lib.escapeShellArg r1codeHome}
+      R1CODE_DEPLOY_REPO=${lib.escapeShellArg r1codeRepo}
+      R1CODE_DEPLOY_PIN=${r1codeRev}
+      R1CODE_DEPLOY_SERVICE=${deployService}
+      R1CODE_DEPLOY_PEERS=${lib.escapeShellArg (lib.concatStringsSep " " cfg.deployPeers)}
+    ''
+    + builtins.readFile ./r1code-deploy.sh;
   };
 
   # Build r1 code's desktop app and install it as /Applications/r1 code.app
-  # (macOS). Like r1code-build it builds `r1codeRev`, in a clone of its own so
-  # the running service's build is not rebuilt, or the HEAD of a checkout
-  # given as the argument. The app has no update feed and is signed with the
+  # (macOS). It builds `r1codeRev` in a clone of its own, apart from the
+  # service's releases, or the HEAD of a checkout given as the argument. The
+  # app has no update feed and is signed with the
   # keychain's Apple Development identity, or ad hoc; see the revision's
   # scripts/build-desktop-mac.sh.
   r1codeDesktopBuild = pkgs.writeShellApplication {
@@ -211,7 +195,7 @@ let
     name = "r1code";
     text = ''
       if [ ! -f ${r1codeBin} ]; then
-        echo "r1code: no build yet; run r1code-build" >&2
+        echo "r1code: no release yet; run r1code-deploy" >&2
         exit 1
       fi
       : "''${R1CODE_HOME:=${r1codeHome}}"
@@ -314,6 +298,11 @@ in
         assistant and runs the jobs. A "coding" host runs sessions only.
       '';
     };
+    deployPeers = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      default = [ ];
+      description = "ssh hosts that `r1code-deploy --all` deploys to after this one.";
+    };
   };
 
   config = lib.mkMerge [
@@ -321,7 +310,7 @@ in
       dotfiles.r1hn.enable = true;
 
       home.packages = [
-        r1codeBuild
+        r1codeDeploy
         r1codeCli
       ]
       ++ lib.optionals isDarwin [ r1codeDesktopBuild ]
@@ -420,6 +409,8 @@ in
       # r1code service owns. With the local environment off it only connects
       # to environments added by pairing (r1code here and on homelab). Kept off on every activation;
       # the files are merged so the apps' other settings stay.
+      # The client separation of r1 code removes this and replaces
+      # r1code-desktop-build (docs/guides/r1hn.md).
       home.activation.desktopClientOnly = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
         for settings in ${lib.escapeShellArgs desktopSettings}; do
           current='{}'

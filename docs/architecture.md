@@ -142,6 +142,7 @@ Linuxでは`r1hnd-service.nix`がhomelabに入れる。
 homelabとMacは`nix/home-manager/programs/r1hnd-service.nix`を読み込み、r1hnd(`r1hn serve`)と
 r1hn gatewayだけを使うr1 codeのserviceを置く。homelabはsystemd user service、Macはlaunchd agentである。
 各serviceは台帳とbuildが揃うまで起動しない。
+r1 codeのserverは`r1code-deploy`(`programs/r1code-deploy.sh`)が`~/.local/share/r1code/releases/`に版ごとにbuildし、`current`を切り替えて応答を確かめる。
 同期されるvaultを書くのは`dotfiles.r1hn.serve.role = "primary"`のhomelabだけで、Macは既定の`coding`である。
 Macのr1 code desktop(`r1code-desktop-build`で入れる)は内蔵serverを止めたclientとして使う。
 
