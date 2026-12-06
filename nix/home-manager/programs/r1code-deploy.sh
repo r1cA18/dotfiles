@@ -613,7 +613,8 @@ desktop() {
   remove_release "$src"
   git -C "$repo" worktree prune
   for file in latest-mac.yml 'r1-code-*.zip' 'r1-code-*.zip.blockmap' 'r1-code-*.dmg'; do
-    compgen -G "$out/$file" >/dev/null || die "the desktop build left no $file in $out"
+    [ -n "$(find "$out" -maxdepth 1 -name "$file" -print -quit)" ] ||
+      die "the desktop build left no $file in $out"
   done
   if [ "$publish" = false ]; then
     say "built $short without requiring a Developer ID; --allow-unsigned builds are not published"
