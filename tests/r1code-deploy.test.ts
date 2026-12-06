@@ -18,6 +18,7 @@ import { join, resolve } from "node:path";
 // pnpm/node/sqlite3/ssh/scp, and a fake systemctl that starts a small Bun server
 // answering the environment descriptor (or nothing, for a broken release).
 const script = resolve("nix/home-manager/programs/r1code-deploy.sh");
+const bashBin = process.env.R1CODE_DEPLOY_BASH || "bash";
 const roots: string[] = [];
 
 afterEach(() => {
@@ -44,13 +45,21 @@ function fixture() {
   const origin = join(root, "origin");
   const deployRoot = join(root, "share");
   const state = join(root, "state");
+  const bashEnv = join(root, "no-progcomp.bash");
   mkdirSync(bin);
   mkdirSync(join(state, "userdata"), { recursive: true });
   writeFileSync(join(state, "userdata", "statev2.sqlite"), "db");
+  writeFileSync(
+    bashEnv,
+    // pkgs.writeShellApplication runs with Nix's non-interactive pkgs.bash
+    // (no readline/progcomp builtins); disable them so unit tests catch them.
+    'for _b in bind compgen complete compopt; do enable -n "$_b" 2>/dev/null || true; done\nunset _b\n',
+  );
 
   const env: Record<string, string> = {
     ...process.env,
     HOME: root,
+    BASH_ENV: bashEnv,
     GIT_CONFIG_GLOBAL: "/dev/null",
     GIT_CONFIG_NOSYSTEM: "1",
     GIT_AUTHOR_NAME: "t",
@@ -95,7 +104,7 @@ while [ "$1" = -o ]; do shift 2; done
 host=$1; shift
 [ "$host" = feedhost ] || exit 0
 echo "ssh $*" >> ${root}/feed.log
-cd ${feedHome} && exec bash -c "$*"`,
+cd ${feedHome} && exec '${bashBin.replaceAll("'", "'\\''")}' -c "$*"`,
   );
   sh(
     join(bin, "scp"),
@@ -182,7 +191,7 @@ echo $! > ${root}/server.pid`,
   };
 
   const run = (...args: string[]) => {
-    const result = Bun.spawnSync(["bash", "-o", "errexit", "-o", "nounset", "-o", "pipefail", script, ...args], {
+    const result = Bun.spawnSync([bashBin, "-o", "errexit", "-o", "nounset", "-o", "pipefail", script, ...args], {
       env,
       stdout: "pipe",
       stderr: "pipe",
@@ -584,3 +593,58 @@ test("--desktop refuses a revision without --out or --require-developer-id, anot
   expect(r.err).toContain("no feed host");
   expect(f.run("--status").out).toContain("feed:     none");
 }, 30_000);
+
+test("--desktop runs without programmable completion builtins and requires every artifact pattern", () => {
+  const f = fixture();
+  for (const builtin of ["bind", "compgen", "complete", "compopt"]) {
+    const probe = Bun.spawnSync([bashBin, "-c", `command -v ${builtin}`], {
+      env: f.env,
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    expect(probe.exitCode).not.toBe(0);
+  }
+
+  f.commit("desktop-version", "0.4.0");
+  const rev = f.commit(
+    "scripts/build-desktop-mac.sh",
+    `#!/usr/bin/env bash
+set -eu
+out=""
+while [ $# -gt 0 ]; do
+  case $1 in --out) out=$2; shift ;; esac
+  shift
+done
+v=$(cat desktop-version)
+for ext in zip zip.blockmap dmg; do
+  [ "\${FAKE_OMIT-}" = "$ext" ] && continue
+  for arch in \${FAKE_ARCHES:-arm64}; do
+    echo "$v" > "$out/r1-code-$v-$arch.$ext"
+  done
+done
+if [ "\${FAKE_OMIT-}" != "latest-mac.yml" ]; then
+  printf 'version: %s\\npath: r1-code-%s-arm64.zip\\n' "$v" "$v" > "$out/latest-mac.yml"
+fi
+`,
+  );
+
+  // Omitting any expected artifact (including omitting .zip while keeping .zip.blockmap) fails.
+  for (const [omit, expected] of [
+    ["latest-mac.yml", "latest-mac.yml"],
+    ["zip", "r1-code-*.zip"],
+    ["zip.blockmap", "r1-code-*.zip.blockmap"],
+    ["dmg", "r1-code-*.dmg"],
+  ] as const) {
+    f.env.FAKE_OMIT = omit;
+    const r = f.run("--desktop", "--rev", rev, "--allow-unsigned");
+    expect(r.code).toBe(1);
+    expect(r.err).toContain(`the desktop build left no ${expected} in `);
+  }
+  delete f.env.FAKE_OMIT;
+
+  // Multiple matches for a glob pattern succeed (-print -quit stops on the first).
+  f.env.FAKE_ARCHES = "arm64 x64";
+  const ok = f.run("--desktop", "--rev", rev, "--allow-unsigned");
+  expect(ok.code).toBe(0);
+  expect(ok.err).toContain("--allow-unsigned builds are not published");
+}, 60_000);

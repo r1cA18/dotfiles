@@ -23,7 +23,7 @@ require_commands() {
 
 unit() {
   bash scripts/lint-doc-paths.sh
-  DOTFILES_TEST_NIX=0 WORKSPACE_BIN='' INDEXION_BIN='' \
+  DOTFILES_TEST_NIX=0 WORKSPACE_BIN='' INDEXION_BIN='' R1CODE_DEPLOY_BASH='' \
     bun test tests agents/hooks claude/hooks agents/skills
 }
 
@@ -36,11 +36,13 @@ integration() {
     return 2
     ;;
   esac
-  local workspace_package indexion_package
+  local workspace_package indexion_package bash_package
   workspace_package=$(nix build --no-write-lock-file "path:$PWD#workspace" --no-link --print-out-paths)
   indexion_package=$(nix build --no-write-lock-file "path:$PWD#indexion" --no-link --print-out-paths)
+  bash_package=$(nix build --no-write-lock-file --inputs-from "path:$PWD" nixpkgs#bashNonInteractive.out --no-link --print-out-paths)
   DOTFILES_TEST_NIX=1 WORKSPACE_BIN="$workspace_package/bin/workspace" \
     INDEXION_BIN="$indexion_package/bin/indexion" \
+    R1CODE_DEPLOY_BASH="$bash_package/bin/bash" \
     bun test tests
 }
 
