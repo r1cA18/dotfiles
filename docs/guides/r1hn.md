@@ -251,7 +251,8 @@ r1code-deploy --all           # このhostの後にhomelabへssh経由で同じr
 r1code-deploy --host homelab  # homelabだけ
 r1code-deploy ~/path/to/r1-code    # checkoutのcommit済みHEAD
 r1code-deploy --rev <rev>     # remoteのrevision
-r1code-deploy --rollback      # 1つ前のreleaseへ戻す。buildしない。切り替え時のDB backupがあれば戻す
+r1code-deploy --rollback      # 1つ前のreleaseへ戻す。buildしない。DBは戻さず切り替え時のbackupの日時と差分を表示する
+r1code-deploy --rollback --restore-db  # 戻すときに切り替え時のDB backupも戻す
 r1code-deploy --status        # current・previous・pin・release一覧・応答中のversion・feedがHTTPSで配る版
 r1code-deploy --desktop       # Macでdesktop appをbuildしupdate feedへ公開する(後述)
 ```
@@ -271,7 +272,7 @@ health checkとrollback:
 1. `current`を切り替えてserviceを再起動する。Macは`launchctl kickstart -k`でhomelabは`systemctl --user restart`
 2. `~/.r1code/userdata/server-runtime.json`のpidが再起動前と変わるのを待つ
 3. そのfileの`origin`へenvironment descriptor(`/.well-known/r1code/environment`か改名前の`/.well-known/t3/environment`)を問い合わせる。`serverVersion`が返れば成功とする。`serverRevision`があればそのrevを照合する。無い古いhostではversionが`<version>+<rev>`の形のときだけrevを照合する
-4. 120秒(`R1CODE_DEPLOY_HEALTH_TIMEOUT`)以内に答えなければ`current`と`previous`を元に戻す。このdeployでDBをbackupしていればserviceを止めてbackupを`statev2.sqlite`へ戻してから起動する。backupが無ければ再起動するだけである。失敗したreleaseは調査用に残す
+4. 120秒(`R1CODE_DEPLOY_HEALTH_TIMEOUT`)以内に答えなければ`current`と`previous`を元に戻す。このdeployでDBをbackupしていればserviceを止めてbackupを`statev2.sqlite`へ戻してから起動する。backupが無ければ再起動するだけである。DBを戻せなければserviceを起動せずに止まる。失敗したreleaseは調査用に残す
 5. 成功したら`current`・`previous`と新しい順に3つ(`R1CODE_DEPLOY_KEEP`)のreleaseを残す。それより古いものは消す
 
 state DBのbackup:
@@ -279,7 +280,9 @@ state DBのbackup:
 - 動作中のrevisionと新しいrevisionで`apps/server/src/persistence/Migrations`が違うときは切り替える前に`~/.r1code/userdata/statev2.sqlite`を`sqlite3 .backup`で写す。判定できないときと`current`が無いときも写す
 - 写し先は`~/.local/share/r1code/backups/statev2-<日時>-<旧rev>-<新rev>.sqlite`である。新しい3つを残す
 - DBを戻すときは置き換えられるDBを消さない。`statev2.sqlite`と`-wal`・`-shm`・`-journal`を同じdirectoryで`.failed-<日時>`(deployの失敗)か`.rolled-back-<日時>`(`--rollback`)を付けた名前へ移す
-- `--rollback`は`current`と`previous`でmigrationが違うとき、`previous`から`current`へ切り替えたときのbackup(`-<previousのrev>-<currentのrev>.sqlite`)を戻す。`current`で書いたthreadなどは脇へ移したDBにだけ残る
+- `--rollback`は既定でcodeだけを戻しDBはそのままにする。`current`と`previous`でmigrationが違うときは`previous`から`current`へ切り替えたときのbackup(`-<previousのrev>-<currentのrev>.sqlite`)の日時と経過時間、tableごとの行数の差を表示する
+- `--rollback --restore-db`はそのbackupを戻す。`current`で書いたthreadなどは脇へ移したDBにだけ残る。該当するbackupが無ければ何も切り替えずに止まる
+- DBの差し替えに失敗したときは脇へ移したDBを元へ戻し、serviceを起動せずに止まる
 - 該当するbackupが無いときはDBをそのままにしてその旨を表示する。新しいreleaseへ戻す向きではbackupは無く、新しいreleaseが起動時にmigrationを進める
 - 以前の名前`statev2-<日時>-<旧rev>.sqlite`のbackupは`--rollback`の対象にならない。必要ならserviceを止めて手で`statev2.sqlite`へ写す
 

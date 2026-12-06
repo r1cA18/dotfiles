@@ -73,7 +73,17 @@ function fixture() {
 
   sh(join(bin, "pnpm"), 'if [ "$1" = exec ]; then mkdir -p apps/server/dist && echo > apps/server/dist/bin.mjs; fi');
   sh(join(bin, "node"), "echo 0.1.10");
-  sh(join(bin, "sqlite3"), `dest=\${2#.backup \\'}; cp "$1" "\${dest%\\'}"`);
+  // .backup copies the file; a query lists one table whose row count is the
+  // file's size, so databases with other contents differ.
+  sh(
+    join(bin, "sqlite3"),
+    `if [ "$1" = -readonly ]; then
+  shift; [ "$1" = -separator ] && shift 2
+  case $2 in *sqlite_master*) echo threads ;; *) echo "threads $(wc -c < "$1" | tr -d ' ')" ;; esac
+  exit 0
+fi
+dest=\${2#.backup \\'}; cp "$1" "\${dest%\\'}"`,
+  );
   // ssh to "feedhost" runs the command in ${root}/feedhost, the feed host's
   // home; scp copies there. Both log to feed.log in the order they ran.
   const feedHome = join(root, "feedhost");
@@ -289,18 +299,58 @@ test("a failed deploy and --rollback put back the database backup of their switc
   expect(f.run("--rev", c).code).toBe(0);
   expect(f.backups().some((n) => n.endsWith(`-${a.slice(0, 12)}-${c.slice(0, 12)}.sqlite`))).toBe(true);
   writeFileSync(f.db, "written by c");
+  // Without --restore-db only the code goes back; the backup and what it
+  // would discard are shown.
   r = f.run("--rollback");
   expect(r.code).toBe(0);
+  expect(r.err).toMatch(/the database backup .*-[0-9a-f]{12}\.sqlite was taken .*, 0d 0h 0m ago/);
+  expect(r.err).toContain("threads: 12 rows now, 2 in the backup");
+  expect(r.err).toContain("run r1code-deploy --rollback --restore-db");
+  expect(f.link("current")).toBe(rel(a));
+  expect(readFileSync(f.db, "utf8")).toBe("written by c");
+  expect(aside("rolled-back")).toEqual([]);
+  expect(f.run("--rollback").code).toBe(0);
+  expect(f.link("current")).toBe(rel(c));
+
+  r = f.run("--rollback", "--restore-db");
+  expect(r.code).toBe(0);
+  expect(r.err).toContain("threads: 12 rows now, 2 in the backup");
   expect(f.link("current")).toBe(rel(a));
   expect(readFileSync(f.db, "utf8")).toBe("db");
   expect(aside("rolled-back").map((n) => readFileSync(join(userdata, n), "utf8"))).toEqual(["written by c"]);
 
-  // Back to c: no backup was taken for that switch, so the database stays.
+  // Back to c: no backup was taken for that switch, so --restore-db refuses
+  // and a plain rollback keeps the database.
+  r = f.run("--rollback", "--restore-db");
+  expect(r.code).toBe(1);
+  expect(r.err).toContain("nothing was switched");
+  expect(f.link("current")).toBe(rel(a));
   r = f.run("--rollback");
   expect(r.code).toBe(0);
   expect(r.err).toContain("the database stays as it is");
   expect(f.link("current")).toBe(rel(c));
   expect(readFileSync(f.db, "utf8")).toBe("db");
+}, 60_000);
+
+test("a restore that cannot copy the backup keeps the database and leaves the service stopped", () => {
+  const f = fixture();
+  const a = f.commit("apps/server/src/persistence/Migrations/001.ts", "1");
+  expect(f.run("--rev", a).code).toBe(0);
+  const b = f.commit("apps/server/src/persistence/Migrations/002.ts", "2");
+  expect(f.run("--rev", b).code).toBe(0);
+  writeFileSync(f.db, "written by b");
+  const backup = f.backups().find((n) => n.endsWith(`-${a.slice(0, 12)}-${b.slice(0, 12)}.sqlite`))!;
+  chmodSync(join(f.deployRoot, "backups", backup), 0o000);
+
+  const r = f.run("--rollback", "--restore-db");
+  expect(r.code).toBe(1);
+  expect(r.err).toContain("could not put");
+  expect(r.err).toContain("the service was not started; nothing was switched");
+  expect(f.link("current")).toBe(rel(b));
+  expect(readFileSync(f.db, "utf8")).toBe("written by b");
+  expect(readdirSync(join(f.db, "..")).filter((n) => n.startsWith("statev2.sqlite."))).toEqual([]);
+  expect(readFileSync(f.root + "/restarts.log", "utf8").trim().split("\n").at(-1)).toBe("stop");
+  expect(f.run("--rev", b, "--restore-db").code).toBe(2);
 }, 60_000);
 
 test("a checkout deploys its committed HEAD, refuses uncommitted changes and peers get the same rev", () => {
