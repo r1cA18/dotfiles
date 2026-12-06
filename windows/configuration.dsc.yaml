@@ -24,12 +24,6 @@ properties:
     # Base
     - resource: Microsoft.WinGet.DSC/WinGetPackage
       directives:
-        description: Windows Subsystem for Linux
-      settings:
-        id: Microsoft.WSL
-        source: winget
-    - resource: Microsoft.WinGet.DSC/WinGetPackage
-      directives:
         description: Tailscale
       settings:
         id: Tailscale.Tailscale
@@ -60,12 +54,6 @@ properties:
         source: winget
     - resource: Microsoft.WinGet.DSC/WinGetPackage
       directives:
-        description: Font shared with the Linux Ghostty profile
-      settings:
-        id: DEVCOM.JetBrainsMonoNerdFont
-        source: winget
-    - resource: Microsoft.WinGet.DSC/WinGetPackage
-      directives:
         description: PowerToys
       settings:
         id: Microsoft.PowerToys
@@ -83,12 +71,6 @@ properties:
         description: Discord
       settings:
         id: Discord.Discord
-        source: winget
-    - resource: Microsoft.WinGet.DSC/WinGetPackage
-      directives:
-        description: Notion
-      settings:
-        id: Notion.Notion
         source: winget
 
     # Games: launchers only, games come back from each account

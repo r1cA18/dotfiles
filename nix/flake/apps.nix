@@ -33,16 +33,6 @@ let
     }/bin/server-${action}";
     meta.description = "Run the server ${action} workflow";
   };
-  wslApply = pkgs.writeShellApplication {
-    name = "wsl-apply";
-    runtimeInputs = [
-      pkgs.ansible
-      pkgs.coreutils
-      pkgs.gnugrep
-      home-manager.packages.${system}.default
-    ];
-    text = builtins.readFile ../../windows/wsl/apply.sh;
-  };
 in
 {
   fmt = {
@@ -58,9 +48,4 @@ in
   server-stop = mkServerApp "stop";
   server-rdp-setup = mkServerApp "rdp-setup";
   server-doctor = mkServerApp "doctor";
-  wsl-apply = {
-    type = "app";
-    program = "${wslApply}/bin/wsl-apply";
-    meta.description = "Apply the rwc WSL system playbook and Home Manager profile";
-  };
 }
