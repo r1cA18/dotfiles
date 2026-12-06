@@ -11,4 +11,6 @@
 
   # `r1code-deploy --all` deploys here, then on homelab.
   dotfiles.r1hn.serve.deployPeers = [ "homelab" ];
+  # `r1code-deploy --desktop` publishes the desktop app's update feed there.
+  dotfiles.r1hn.serve.desktopFeed.host = "homelab";
 }
