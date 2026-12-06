@@ -101,7 +101,9 @@ serving_version() {
   origin=$(jq -r '.origin // empty' "$runtime_file" 2>/dev/null) || return 1
   [ -n "$origin" ] || return 1
   for path in "${descriptor_paths[@]}"; do
-    if curl -fsS --max-time 5 "$origin$path" 2>/dev/null | jq -er '.serverVersion'; then
+    # Newer hosts name their commit in serverRevision; older ones may put it after `+`.
+    if curl -fsS --max-time 5 "$origin$path" 2>/dev/null |
+      jq -er '.serverVersion + (if .serverRevision then "+" + .serverRevision[0:12] else "" end)'; then
       return 0
     fi
   done

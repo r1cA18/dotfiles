@@ -102,8 +102,14 @@ done`,
   writeFileSync(
     join(root, "server.ts"),
     `const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(req) {
+      // Like a real host, report the commit it was built from: the current release's. The
+      // older in-place build reports none, as hosts from before serverRevision do.
+      const release = require("node:path").basename(
+        require("node:fs").readlinkSync(${JSON.stringify(join(deployRoot, "current"))}));
+      const serverRevision = Bun.env.FAKE_SERVER_REVISION ??
+        (/^[0-9a-f]{12}$/.test(release) ? release : undefined);
       return new URL(req.url).pathname === "/.well-known/r1code/environment"
-        ? Response.json({ serverVersion: "0.1.10" }) : new Response("no", { status: 404 });
+        ? Response.json({ serverVersion: "0.1.10", serverRevision }) : new Response("no", { status: 404 });
     } });
     await Bun.write(${JSON.stringify(join(state, "userdata", "server-runtime.json"))},
       JSON.stringify({ pid: process.pid, origin: "http://127.0.0.1:" + server.port }));`,
@@ -205,10 +211,23 @@ test(
 
     r = f.run("--status");
     expect(r.out).toContain(`current:  ${b.slice(0, 12)} (${rel(b)})`);
-    expect(r.out).toContain("serving:  0.1.10");
+    expect(r.out).toContain(`serving:  0.1.10+${b.slice(0, 12)}`);
   },
   60_000,
 );
+
+test("a host that reports another commit than the deployed one is rolled back", () => {
+  const f = fixture();
+  const a = f.commit("apps/server/src/persistence/Migrations/001.ts", "1");
+  const b = f.commit("README.md", "no migration");
+  expect(f.run("--rev", a).code).toBe(0);
+
+  f.env.FAKE_SERVER_REVISION = "0123456789ab";
+  const r = f.run("--rev", b);
+  expect(r.code).toBe(1);
+  expect(r.err).toContain("the server reports 0.1.10+0123456789ab");
+  expect(f.link("current")).toBe(rel(a));
+}, 60_000);
 
 test("a checkout deploys its committed HEAD, refuses uncommitted changes and peers get the same rev", () => {
   const f = fixture();
