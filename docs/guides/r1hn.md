@@ -437,4 +437,11 @@ Macでの署名とnotarization:
 5. 設定・environment・下書きが見えることを確かめる
 
 - `t3code-v2`は写した後も変更しない。確かめた後に手で消してよい
-- 以前のappが`~/.r1code/userdata`に置いた`client-settings.json`・`desktop-settings.json`・`browser-artifacts/`は新しいappが読まない。serviceのfileと一緒に残しておく。`statev2.sqlite`などserverのfileは`r1code` serviceが使うので消さない
+- 以前のappが`~/.r1code/userdata`に置いた`client-settings.json`・`desktop-settings.json`・`browser-artifacts/`は新しいappが読まない。`statev2.sqlite`などserverのfileは`r1code` serviceが使うので消さない
+- clientの設定を引き継ぐときは新しいappを終了してから写す。`cp -n`は新しいappが既に書いたfileを上書きしない
+
+  ```bash
+  cp -n "$HOME/.r1code/userdata/client-settings.json" "$HOME/Library/Application Support/r1 code/"
+  ```
+
+- 旧originのIndexedDB(DPoP鍵と接続のcache)は新しいappから読めない。remoteのenvironmentとこのMacのhostはpairingし直す
