@@ -270,7 +270,7 @@ health checkとrollback:
 
 1. `current`を切り替えてserviceを再起動する。Macは`launchctl kickstart -k`でhomelabは`systemctl --user restart`
 2. `~/.r1code/userdata/server-runtime.json`のpidが再起動前と変わるのを待つ
-3. そのfileの`origin`へenvironment descriptor(`/.well-known/r1code/environment`か改名前の`/.well-known/t3/environment`)を問い合わせる。`serverVersion`が返れば成功とする。versionが`<version>+<rev>`の形ならrevも照合する
+3. そのfileの`origin`へenvironment descriptor(`/.well-known/r1code/environment`か改名前の`/.well-known/t3/environment`)を問い合わせる。`serverVersion`が返れば成功とする。`serverRevision`があればそのrevを照合する。無い古いhostではversionが`<version>+<rev>`の形のときだけrevを照合する
 4. 120秒(`R1CODE_DEPLOY_HEALTH_TIMEOUT`)以内に答えなければ`current`と`previous`を元に戻して再起動する。失敗したreleaseは調査用に残す
 5. 成功したら`current`・`previous`と新しい順に3つ(`R1CODE_DEPLOY_KEEP`)のreleaseを残す。それより古いものは消す
 
@@ -333,7 +333,7 @@ Macではr1 code自身のdesktop app(`/Applications/r1 code.app`)をclientとし
 
 - appはserverを同梱しない。pairingで追加したenvironment(このMacとhomelabの`r1code` service)へ接続するだけである
 - appのdataは`~/Library/Application Support/r1 code`にある。appは`~/.r1code`を読み書きしない
-- 初回起動時にappは以前のElectron data(`~/Library/Application Support/t3code-v2`)を一度だけ`r1 code`へ写す。以後はT3 Codeとdataを共有しない
+- 初回起動時にappは改名前のElectron profile(`~/Library/Application Support/t3code-v2`)を一度だけ`r1 code`へ写す。写した後は改名前のprofileを読まない。確かめた後に手で消してよい
 - 以前のT3 Code cask(`t3-code`)は宣言から外した。Homebrewの`cleanup`は`none`なので消すときは`brew uninstall --cask t3-code`を実行する
 
 environmentの追加(初回):
@@ -376,7 +376,9 @@ feedの中身と公開の順序:
 appの側:
 
 - appはfeedを確認し、新しい版を見つけるとdownloadする
-- appの終了時に入れ替わる。すぐに入れ替えるときは「更新があります」ボタンを押す
+- appの終了時に入れ替わる。すぐに入れ替えるときはsidebar下端の「再起動して更新」を押す
+- 自動でdownloadできなかったときは同じ場所に「更新があります」が出る。押すとdownloadする
+- appの更新はhostで動いているagentのsessionを止めない
 
 #### 所有者が一度だけ行うこと
 

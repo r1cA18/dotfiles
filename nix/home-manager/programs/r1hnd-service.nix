@@ -49,7 +49,7 @@ let
   r1codeHome = "${home}/.r1code";
   # The revision of r1cA18/r1-code that `r1code-deploy` deploys by default.
   r1codeRepo = "git@github.com:r1cA18/r1-code.git";
-  r1codeRev = "b22506e9ccf8a244d7772ca54a8de3243f51bab7";
+  r1codeRev = "00d675a242be02b19832b776ff53d0961f560a01";
   ledger = "${config.xdg.configHome}/r1hn/accounts.toml";
   logDir = "${home}/Library/Logs/r1hn";
   launchdLabel = name: "org.dotfiles.${name}";
