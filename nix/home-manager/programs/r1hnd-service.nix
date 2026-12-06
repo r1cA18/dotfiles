@@ -27,7 +27,8 @@
 # The Mac's r1 code desktop app is a client only: it pairs with the r1code
 # services and keeps its data in `~/Library/Application Support/r1 code`.
 # `r1code-deploy --desktop` builds it and publishes it to the update feed on
-# `desktopFeed.host`, which the app reads for updates.
+# `desktopFeed.host`, which the app reads for updates. That host sets
+# `desktopFeed.serve`, a oneshot that publishes the feed with `tailscale serve`.
 #
 # `~/.config/r1hn/config.toml` stays the owner's file (r1hnd's console writes
 # it too). Activation merges only the keys in `managedSettings` into it and
@@ -51,6 +52,11 @@ let
   r1codeRepo = "git@github.com:r1cA18/r1-code.git";
   r1codeRev = "00d675a242be02b19832b776ff53d0961f560a01";
   ledger = "${config.xdg.configHome}/r1hn/accounts.toml";
+  feedDir =
+    if lib.hasPrefix "/" cfg.desktopFeed.dir then
+      cfg.desktopFeed.dir
+    else
+      "${home}/${lib.removePrefix "~/" cfg.desktopFeed.dir}";
   logDir = "${home}/Library/Logs/r1hn";
   launchdLabel = name: "org.dotfiles.${name}";
   configToml = "${config.xdg.configHome}/r1hn/config.toml";
@@ -297,6 +303,15 @@ in
         default = 8448;
         description = "HTTPS port of `tailscale serve` for the feed; the feed URL is `https://<feed host's tailnet name>:<port>/`.";
       };
+      serve = lib.mkOption {
+        type = lib.types.bool;
+        default = false;
+        description = ''
+          On the feed host (Linux): publish `dir` on the tailnet at `port`
+          with `tailscale serve`, from a systemd user oneshot. Needs the user
+          to be Tailscale's operator (`tailscale set --operator`).
+        '';
+      };
     };
   };
 
@@ -390,6 +405,29 @@ in
           };
           Install.WantedBy = [ "default.target" ];
         };
+      };
+    })
+
+    # Re-applies the same handler at every start, so it is idempotent and a
+    # lost serve config comes back. tailscaled serves the files read-only on
+    # the tailnet only; `r1code-deploy --status` shows whether it answers.
+    (lib.mkIf (isLinux && cfg.desktopFeed.serve) {
+      systemd.user.services.r1code-desktop-feed = {
+        Unit = {
+          Description = "r1 code desktop update feed on the tailnet (tailscale serve)";
+          StartLimitIntervalSec = 600;
+          StartLimitBurst = 5;
+        };
+        Service = {
+          Type = "oneshot";
+          RemainAfterExit = true;
+          ExecStartPre = "${pkgs.coreutils}/bin/mkdir -p ${lib.escapeShellArg feedDir}";
+          ExecStart = "${pkgs.tailscale}/bin/tailscale serve --bg --https=${toString cfg.desktopFeed.port} ${lib.escapeShellArg feedDir}";
+          # tailscaled may not be up yet at login.
+          Restart = "on-failure";
+          RestartSec = 30;
+        };
+        Install.WantedBy = [ "default.target" ];
       };
     })
 

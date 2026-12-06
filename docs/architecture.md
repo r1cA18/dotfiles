@@ -145,6 +145,7 @@ r1hn gatewayだけを使うr1 codeのserviceを置く。homelabはsystemd user s
 r1 codeのserverは`r1code-deploy`(`programs/r1code-deploy.sh`)が`~/.local/share/r1code/releases/`に版ごとにbuildし、`current`を切り替えて応答を確かめる。
 同期されるvaultを書くのは`dotfiles.r1hn.serve.role = "primary"`のhomelabだけで、Macは既定の`coding`である。
 Macのr1 code desktopはserverを同梱しないclientである。`r1code-deploy --desktop`がbuildしhomelabのupdate feedへ公開する。
+homelabは`desktopFeed.serve`のsystemd user oneshotでfeedを`tailscale serve`に載せる。
 
 ## Agent 運用の基本方針
 
