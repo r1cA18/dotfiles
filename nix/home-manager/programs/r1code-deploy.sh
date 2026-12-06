@@ -64,7 +64,7 @@ die() {
 usage() {
   cat <<'EOF'
 usage: r1code-deploy [--all | --host HOST] [CHECKOUT | --rev REV]
-       r1code-deploy [--all | --host HOST] --rollback
+       r1code-deploy [--all | --host HOST] --rollback [--restore-db]
        r1code-deploy [--all | --host HOST] --status
        r1code-deploy --desktop [CHECKOUT | --rev REV] [--install]
                      [--force | --allow-unsigned]
@@ -75,8 +75,11 @@ fetched from the r1-code remote.
 
   --all        this host, then every peer (ssh)
   --host HOST  only HOST, over ssh
-  --rollback   switch back to the previous release without building; puts
-               back the database backup taken when the current one came in
+  --rollback   switch back to the previous release without building; the
+               database stays as it is and the backup taken when the
+               current release came in is shown with what it would discard
+  --restore-db with --rollback, also put that backup back in place of the
+               database; writes made since are kept aside, not in use
   --status     show the current and previous releases and the version the
                feed serves over HTTPS
   --desktop    build the macOS desktop app of the revision, Developer ID
@@ -257,17 +260,65 @@ backup_db() {
 # With the service stopped (its server was the process $3), put the backup $1
 # in place of the state database. The database it replaces is kept beside it
 # with its -wal, -shm and -journal under the suffix .$2-<time>, never deleted.
+# Callers run it under ||, where errexit is off, so every step is checked; on a
+# failure the database it set aside goes back and the service stays stopped.
 restore_db() {
-  local backup=$1 aside ext
+  local backup=$1 aside ext moved=()
   aside=$db.$2-$(date +%Y%m%dT%H%M%S)
   stop_service || true
-  wait_stopped "$3" || return 1
+  wait_stopped "$3" || {
+    say "the service did not stop"
+    return 1
+  }
   for ext in "" -wal -shm -journal; do
-    if [ -e "$db$ext" ]; then mv "$db$ext" "$aside$ext"; fi
+    if [ -e "$db$ext" ]; then
+      mv "$db$ext" "$aside$ext" || break
+      moved+=("$ext")
+    fi
   done
-  cp "$backup" "$db.tmp"
-  mv "$db.tmp" "$db"
+  if [ -e "$db" ] || ! cp "$backup" "$db.tmp" || ! mv "$db.tmp" "$db" || [ ! -s "$db" ]; then
+    say "could not put $backup in place of the state database"
+    rm -f "$db.tmp"
+    for ext in "${moved[@]}"; do mv "$aside$ext" "$db$ext" || say "$aside$ext is left aside"; done
+    return 1
+  fi
   say "restored the state database from $backup; the one it replaced is $aside"
+}
+
+# Rows per table of the sqlite database $1, as "table count" lines.
+table_rows() {
+  local file=$1 tables table sql=""
+  tables=$(sqlite3 -readonly "$file" \
+    "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name") || return 1
+  while IFS= read -r table; do
+    [ -n "$table" ] || continue
+    sql+="${sql:+ UNION ALL }SELECT '$table', COUNT(*) FROM \"$table\""
+  done <<<"$tables"
+  [ -z "$sql" ] || sqlite3 -readonly -separator ' ' "$file" "$sql"
+}
+
+# Describe the backup $1: when it was taken and the rows of the state database
+# that putting it back would take out of use.
+describe_backup() {
+  local backup=$1 age now_rows then_rows table count
+  local -A before=()
+  age=$(($(date +%s) - $(date -r "$backup" +%s)))
+  say "the database backup $backup was taken $(date -r "$backup" '+%Y-%m-%d %H:%M'), $((age / 86400))d $((age % 86400 / 3600))h $((age % 3600 / 60))m ago"
+  [ -f "$db" ] || return 0
+  say "the database was last written $(date -r "$db" '+%Y-%m-%d %H:%M'); the backup would take these changes out of use:"
+  if ! now_rows=$(table_rows "$db") || ! then_rows=$(table_rows "$backup"); then
+    say "  (could not count the rows of the database and the backup)"
+    return 0
+  fi
+  while read -r table count; do
+    if [ -n "$table" ]; then before[$table]=$count; fi
+  done <<<"$then_rows"
+  while read -r table count; do
+    [ -n "$table" ] || continue
+    if [ "$count" != "${before[$table]-}" ]; then
+      say "  $table: $count rows now, ${before[$table]:-no table} in the backup"
+    fi
+  done <<<"$now_rows"
 }
 
 # Keep the current release, the previous one and the $keep newest others.
@@ -316,7 +367,7 @@ deploy() {
   # The new release may have migrated the database before it failed.
   if [ -n "$db_backup" ]; then
     restore_db "$db_backup" failed "$old_pid" ||
-      die "rolled back to $old_target, but the service did not stop; restore $db_backup by hand"
+      die "rolled back to $old_target, but the database was not restored, so the service was not started; restore $db_backup by hand"
     start_service || true
   else
     restart_service || true
@@ -328,25 +379,40 @@ deploy() {
 }
 
 # Switch back to the previous release. When the current one came in with
-# other migrations, the backup taken at that switch goes back in place of the
-# database; writes made since stay in the database kept aside.
+# other migrations, the backup taken at that switch is described; with
+# $1 = true it goes back in place of the database, and writes made since stay
+# in the database kept aside.
 rollback() {
-  local cur prev cur_rev prev_rev backup="" old_pid version
+  local restore=$1 cur prev cur_rev prev_rev backup="" differ=false old_pid version
   prev=$(readlink "$previous" 2>/dev/null) || die "there is no previous release"
   [ -d "$previous" ] || die "the previous release $prev is gone"
   cur=$(readlink "$current" 2>/dev/null || true)
   cur_rev=$(rev_of "$current" || true)
   prev_rev=$(rev_of "$previous" || true)
   if [ -n "$cur_rev" ] && [ -n "$prev_rev" ] && migrations_differ "$prev_rev" "$cur_rev"; then
+    differ=true
     backup=$(find "$backups" -maxdepth 1 -name "statev2-*-${prev_rev:0:12}-${cur_rev:0:12}.sqlite" 2>/dev/null |
       sort | tail -n 1)
-    [ -n "$backup" ] ||
+    if [ -z "$backup" ]; then
       say "no database backup from when ${cur_rev:0:12} replaced ${prev_rev:0:12}; the database stays as it is"
+    else
+      describe_backup "$backup"
+      if [ "$restore" = false ]; then
+        say "the database stays as it is, though ${prev_rev:0:12} may not read what ${cur_rev:0:12} migrated"
+        say "run r1code-deploy --rollback --restore-db to put the backup back instead"
+        backup=""
+      fi
+    fi
+  elif [ "$restore" = true ]; then
+    say "the migrations of the two releases are the same; the database stays as it is"
+  fi
+  if [ "$restore" = true ] && [ "$differ" = true ] && [ -z "$backup" ]; then
+    die "there is no database backup to restore; nothing was switched"
   fi
   old_pid=$(server_pid)
   if [ -n "$backup" ]; then
     restore_db "$backup" rolled-back "$old_pid" ||
-      die "the service did not stop; nothing was switched"
+      die "the database was not restored, so the service was not started; nothing was switched"
   fi
   link "$current" "$prev"
   if [ -n "$cur" ]; then link "$previous" "$cur"; fi
@@ -591,7 +657,7 @@ lock() {
 
 main() {
   local mode=deploy here=true hosts=() checkout="" rev="" forward=() install=false
-  local publish=true force=false
+  local publish=true force=false restore=false
   while [ $# -gt 0 ]; do
     case $1 in
     --all)
@@ -604,6 +670,7 @@ main() {
       shift
       ;;
     --rollback) mode=rollback ;;
+    --restore-db) restore=true ;;
     --status) mode=status ;;
     --desktop) mode=desktop ;;
     --install) install=true ;;
@@ -628,6 +695,7 @@ main() {
   if { [ -n "$checkout" ] && [ -n "$rev" ]; } ||
     { [ "$mode" != desktop ] && { [ "$install" = true ] || [ "$publish" = false ] || [ "$force" = true ]; }; } ||
     { [ "$publish" = false ] && [ "$force" = true ]; } ||
+    { [ "$restore" = true ] && [ "$mode" != rollback ]; } ||
     { [ "$mode" = desktop ] && { [ "$here" = false ] || [ ${#hosts[@]} -gt 0 ]; }; }; then
     usage >&2
     return 2
@@ -639,7 +707,10 @@ main() {
 
   case $mode in
   status) forward=(--status) ;;
-  rollback) forward=(--rollback) ;;
+  rollback)
+    forward=(--rollback)
+    if [ "$restore" = true ]; then forward+=(--restore-db); fi
+    ;;
   deploy | desktop)
     if [ -n "$checkout" ]; then
       checkout=$(cd "$checkout" && pwd)
@@ -657,7 +728,7 @@ main() {
     status) status ;;
     rollback)
       lock
-      rollback
+      rollback "$restore"
       ;;
     deploy | desktop)
       lock
