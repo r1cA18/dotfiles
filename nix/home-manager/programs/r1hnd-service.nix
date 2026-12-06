@@ -154,7 +154,7 @@ let
       R1CODE_DEPLOY_FEED_HOST=${
         lib.escapeShellArg (if cfg.desktopFeed.host == null then "" else cfg.desktopFeed.host)
       }
-      R1CODE_DEPLOY_FEED_DIR=${lib.escapeShellArg cfg.desktopFeed.dir}
+      R1CODE_DEPLOY_FEED_DIR=${lib.escapeShellArg (lib.removePrefix "~/" cfg.desktopFeed.dir)}
       R1CODE_DEPLOY_FEED_PORT=${toString cfg.desktopFeed.port}
     ''
     + builtins.readFile ./r1code-deploy.sh;
