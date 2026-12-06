@@ -10,13 +10,17 @@
 #   releases/<rev12>/  one built revision, never rebuilt once built
 #   current, previous  symlinks to releases; the service runs `current`
 #   backups/           sqlite backups of the server's state database
+#   desktop-build/<rev12>/  the worktree of a `--desktop` build, kept only
+#                      when the build failed
 #   desktop-out/<rev12>/  the feed files of the last `--desktop` build
 #
-# `--desktop` (macOS) builds the desktop app of a release and publishes it to
-# the update feed on R1CODE_DEPLOY_FEED_HOST: a directory that `tailscale
-# serve` publishes on the tailnet and the app's electron-updater reads. It
-# holds latest-mac.yml and the files of the newest $feed_keep versions,
-# r1-code-<version>-<arch>.{zip,zip.blockmap,dmg}.
+# `--desktop` (macOS) builds the desktop app of a revision in its own worktree
+# and publishes it to the update feed on R1CODE_DEPLOY_FEED_HOST: a directory
+# that `tailscale serve` publishes over HTTPS on the tailnet and the app's
+# electron-updater reads. It holds latest-mac.yml and the files of the newest
+# $feed_keep versions, r1-code-<version>-<arch>.{zip,zip.blockmap,dmg}. Only
+# Developer ID signed and notarized builds of origin/main that are newer than
+# the feed's version are published.
 
 root=${R1CODE_DEPLOY_ROOT:?}
 state_home=${R1CODE_DEPLOY_STATE_HOME:?}
@@ -39,6 +43,7 @@ app_name="r1 code.app"
 repo=$root/repo
 releases=$root/releases
 backups=$root/backups
+desktop_builds=$root/desktop-build
 current=$root/current
 previous=$root/previous
 db=$state_home/userdata/statev2.sqlite
@@ -47,6 +52,8 @@ migrations=(apps/server/src/persistence/Migrations apps/server/src/persistence/M
 # The server's environment descriptor, after and before the rename from T3.
 # The old path is only for rolling back to a release from before the rename.
 descriptor_paths=(/.well-known/r1code/environment /.well-known/t3/environment)
+# The backup backup_db took in this run, if any.
+db_backup=""
 
 say() { echo "r1code-deploy: $*" >&2; }
 die() {
@@ -60,6 +67,7 @@ usage: r1code-deploy [--all | --host HOST] [CHECKOUT | --rev REV]
        r1code-deploy [--all | --host HOST] --rollback
        r1code-deploy [--all | --host HOST] --status
        r1code-deploy --desktop [CHECKOUT | --rev REV] [--install]
+                     [--force | --allow-unsigned]
 
 Without CHECKOUT or --rev it deploys the revision pinned in dotfiles
 (r1codeRev). CHECKOUT deploys the committed HEAD of a clean checkout; REV is
@@ -67,11 +75,19 @@ fetched from the r1-code remote.
 
   --all        this host, then every peer (ssh)
   --host HOST  only HOST, over ssh
-  --rollback   switch back to the previous release without building
-  --status     show the current and previous releases and the feed's version
-  --desktop    build the macOS desktop app of the revision and publish it to
-               the update feed (macOS only, this host only)
+  --rollback   switch back to the previous release without building; puts
+               back the database backup taken when the current one came in
+  --status     show the current and previous releases and the version the
+               feed serves over HTTPS
+  --desktop    build the macOS desktop app of the revision, Developer ID
+               signed and notarized, and publish it to the update feed
+               (macOS only, this host only)
   --install    with --desktop, also install the app into /Applications
+  --force      with --desktop, publish a revision that is not on origin/main
+               or a version that is not newer than the feed's
+  --allow-unsigned
+               with --desktop, build without requiring a Developer ID
+               signature and notarization; such a build is never published
 EOF
 }
 
@@ -141,6 +157,34 @@ restart_service() {
   esac
 }
 
+# Stop and start the service for a database restore. launchd's KeepAlive would
+# start a killed server again, so the agent is booted out and back in.
+stop_service() {
+  case $service in
+  launchd:*) launchctl bootout "gui/$(id -u)/${service#launchd:}" ;;
+  systemd:*) systemctl --user stop "${service#systemd:}" ;;
+  *) die "unknown service $service" ;;
+  esac
+}
+
+start_service() {
+  case $service in
+  launchd:*) launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/${service#launchd:}.plist" ;;
+  systemd:*) systemctl --user start "${service#systemd:}" ;;
+  *) die "unknown service $service" ;;
+  esac
+}
+
+# Wait up to 30 seconds for the server process $1 to exit.
+wait_stopped() {
+  local pid=$1 deadline=$((SECONDS + 30))
+  [ -n "$pid" ] || return 0
+  while kill -0 "$pid" 2>/dev/null; do
+    [ "$SECONDS" -lt "$deadline" ] || return 1
+    sleep 1
+  done
+}
+
 ensure_repo() {
   if [ ! -d "$repo/.git" ]; then
     mkdir -p "$root"
@@ -183,22 +227,47 @@ build_release() {
   touch "$dir/.r1code-deploy-built"
 }
 
+# Whether the migrations differ between the revisions $1 and $2, or that
+# cannot be told.
+migrations_differ() {
+  ! { git -C "$repo" cat-file -e "$2:${migrations[0]}" 2>/dev/null &&
+    git -C "$repo" diff --quiet "$1" "$2" -- "${migrations[@]}" 2>/dev/null; }
+}
+
 # Back up the state database when the migrations differ between the running
-# revision $1 and the new one $2 (or when that cannot be told).
+# revision $1 and the new one $2 (or when that cannot be told). The name holds
+# both revisions, so a rollback from $2 to $1 finds it; db_backup names it.
 backup_db() {
   local old=$1 new=$2 file
+  db_backup=""
   [ -f "$db" ] || return 0
-  if [ -n "$old" ] && git -C "$repo" cat-file -e "$new:${migrations[0]}" 2>/dev/null &&
-    git -C "$repo" diff --quiet "$old" "$new" -- "${migrations[@]}" 2>/dev/null; then
+  if [ -n "$old" ] && ! migrations_differ "$old" "$new"; then
     return 0
   fi
   mkdir -p "$backups"
-  file=$backups/statev2-$(date +%Y%m%dT%H%M%S)-${old:0:12}.sqlite
+  file=$backups/statev2-$(date +%Y%m%dT%H%M%S)-${old:0:12}-${new:0:12}.sqlite
   say "backing up the state database to $file"
   sqlite3 "$db" ".backup '$file.tmp'" || die "the backup failed; nothing was switched"
   mv "$file.tmp" "$file"
+  db_backup=$file
   find "$backups" -maxdepth 1 -name 'statev2-*.sqlite' | sort -r | tail -n +$((keep_backups + 1)) |
     while IFS= read -r file; do rm -f "$file"; done
+}
+
+# With the service stopped (its server was the process $3), put the backup $1
+# in place of the state database. The database it replaces is kept beside it
+# with its -wal, -shm and -journal under the suffix .$2-<time>, never deleted.
+restore_db() {
+  local backup=$1 aside ext
+  aside=$db.$2-$(date +%Y%m%dT%H%M%S)
+  stop_service || true
+  wait_stopped "$3" || return 1
+  for ext in "" -wal -shm -journal; do
+    if [ -e "$db$ext" ]; then mv "$db$ext" "$aside$ext"; fi
+  done
+  cp "$backup" "$db.tmp"
+  mv "$db.tmp" "$db"
+  say "restored the state database from $backup; the one it replaced is $aside"
 }
 
 # Keep the current release, the previous one and the $keep newest others.
@@ -244,23 +313,50 @@ deploy() {
   link "$current" "$old_target"
   if [ -n "$old_prev" ]; then link "$previous" "$old_prev"; else rm -f "$previous"; fi
   old_pid=$(server_pid)
-  restart_service || true
+  # The new release may have migrated the database before it failed.
+  if [ -n "$db_backup" ]; then
+    restore_db "$db_backup" failed "$old_pid" ||
+      die "rolled back to $old_target, but the service did not stop; restore $db_backup by hand"
+    start_service || true
+  else
+    restart_service || true
+  fi
   if version=$(wait_healthy "$old_pid" "$old_rev"); then
     die "rolled back to $old_target ($version); releases/$short is kept for inspection"
   fi
   die "rolled back to $old_target, but it does not answer either; check the service log"
 }
 
+# Switch back to the previous release. When the current one came in with
+# other migrations, the backup taken at that switch goes back in place of the
+# database; writes made since stay in the database kept aside.
 rollback() {
-  local cur prev old_pid version
+  local cur prev cur_rev prev_rev backup="" old_pid version
   prev=$(readlink "$previous" 2>/dev/null) || die "there is no previous release"
   [ -d "$previous" ] || die "the previous release $prev is gone"
   cur=$(readlink "$current" 2>/dev/null || true)
+  cur_rev=$(rev_of "$current" || true)
+  prev_rev=$(rev_of "$previous" || true)
+  if [ -n "$cur_rev" ] && [ -n "$prev_rev" ] && migrations_differ "$prev_rev" "$cur_rev"; then
+    backup=$(find "$backups" -maxdepth 1 -name "statev2-*-${prev_rev:0:12}-${cur_rev:0:12}.sqlite" 2>/dev/null |
+      sort | tail -n 1)
+    [ -n "$backup" ] ||
+      say "no database backup from when ${cur_rev:0:12} replaced ${prev_rev:0:12}; the database stays as it is"
+  fi
   old_pid=$(server_pid)
+  if [ -n "$backup" ]; then
+    restore_db "$backup" rolled-back "$old_pid" ||
+      die "the service did not stop; nothing was switched"
+  fi
   link "$current" "$prev"
   if [ -n "$cur" ]; then link "$previous" "$cur"; fi
-  say "switched to $prev; restarting the service"
-  restart_service || true
+  if [ -n "$backup" ]; then
+    say "switched to $prev; starting the service"
+    start_service || true
+  else
+    say "switched to $prev; restarting the service"
+    restart_service || true
+  fi
   if version=$(wait_healthy "$old_pid" "$(rev_of "$current" || true)"); then
     say "$prev is serving ($version)"
     return 0
@@ -270,80 +366,201 @@ rollback() {
 
 feed_ssh() { ssh -o ConnectTimeout=10 "$feed_host" "$@"; }
 
-# The URL the app checks for updates: the feed host's tailnet name, unless
-# R1CODE_DEPLOY_FEED_URL names it.
-resolve_feed_url() {
-  local name
-  if [ -n "$feed_url" ]; then
-    echo "${feed_url%/}/"
-    return
-  fi
-  name=$(feed_ssh tailscale status --json | jq -r '.Self.DNSName // empty') ||
-    die "cannot read the tailnet name of $feed_host"
-  name=${name%.}
-  [ -n "$name" ] || die "$feed_host reports no tailnet name; set R1CODE_DEPLOY_FEED_URL"
-  echo "https://$name:$feed_port/"
+# The version line of the latest-mac.yml on stdin.
+yml_version() { sed -n 's/^version: *//p' | tr -d "\"'"; }
+
+sha256() {
+  if command -v sha256sum >/dev/null; then sha256sum "$@"; else shasum -a 256 "$@"; fi
 }
 
-# Upload the feed files in $1: the versioned files first, then latest-mac.yml
-# under a temporary name and renamed into place, so the app never reads a
-# latest-mac.yml whose files are missing. Then drop all but the newest
+# The URL the app checks for updates: the feed host's tailnet name, unless
+# R1CODE_DEPLOY_FEED_URL names it. Always https.
+resolve_feed_url() {
+  local name url
+  if [ -n "$feed_url" ]; then
+    url=${feed_url%/}/
+  else
+    name=$(feed_ssh tailscale status --json | jq -r '.Self.DNSName // empty') ||
+      die "cannot read the tailnet name of $feed_host"
+    name=${name%.}
+    [ -n "$name" ] || die "$feed_host reports no tailnet name; set R1CODE_DEPLOY_FEED_URL"
+    url=https://$name:$feed_port/
+  fi
+  [[ $url == https://* ]] || die "the feed URL $url is not https; the app reads updates over HTTPS only"
+  echo "$url"
+}
+
+# The version the feed at the URL $1 serves to the app.
+served_version() { curl -fsS --max-time 10 "${1}latest-mac.yml" | yml_version; }
+
+# Stop unless something answers HTTPS at the feed URL $1.
+require_served() {
+  curl -sS --max-time 10 -o /dev/null "$1" ||
+    die "$1 does not answer; publish $feed_dir on $feed_host with tailscale serve (docs/guides/r1hn.md)"
+}
+
+# Whether the version $1 is newer than $2, both <major>.<minor>.<patch>.
+version_newer() {
+  local a b i
+  [[ $1 =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && $2 =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] ||
+    die "cannot compare the versions $1 and $2 (--force publishes anyway)"
+  IFS=. read -r -a a <<<"$1"
+  IFS=. read -r -a b <<<"$2"
+  for i in 0 1 2; do
+    if [ "$((10#${a[i]}))" -ne "$((10#${b[i]}))" ]; then
+      [ "$((10#${a[i]}))" -gt "$((10#${b[i]}))" ]
+      return
+    fi
+  done
+  return 1
+}
+
+# Publish the feed files in $1, of the version $2; $3 = true skips the check
+# that $2 is newer than the feed's version. A file the feed already has under
+# the same name must have the same content: it is kept and never replaced.
+# Every file goes up under a temporary name and is renamed into place, the
+# versioned files before latest-mac.yml, so the app never reads a partial file
+# or a latest-mac.yml whose files are missing. Then drop all but the newest
 # $feed_keep versions (and the one latest-mac.yml names).
 publish_feed() {
-  local out=$1 files=() file
-  for file in "$out"/r1-code-*; do files+=("$file"); done
-  feed_ssh mkdir -p -- "$(printf '%q' "$feed_dir")"
-  scp -q "${files[@]}" "$feed_host:$feed_dir/"
-  scp -q "$out/latest-mac.yml" "$feed_host:$feed_dir/.latest-mac.yml.tmp"
-  feed_ssh bash -s -- "$(printf '%q' "$feed_dir")" "$feed_keep" <<'EOF'
+  local out=$1 version=$2 force=$3 dir listing current name hash names=() send=()
+  dir=$(printf '%q' "$feed_dir")
+  for name in "$out"/r1-code-*; do names+=("${name##*/}"); done
+  feed_ssh mkdir -p -- "$dir"
+  listing=$(
+    feed_ssh bash -s -- "$dir" "${names[@]}" <<'EOF'
 set -eu
 cd "$1"
+shift
+if [ -f latest-mac.yml ]; then
+  echo "version $(sed -n 's/^version: *//p' latest-mac.yml | tr -d "\"'")"
+fi
+for f; do
+  [ -f "$f" ] || continue
+  if command -v sha256sum >/dev/null; then sha256sum "$f"; else shasum -a 256 "$f"; fi
+done
+EOF
+  ) || die "cannot read the feed on $feed_host"
+  current=$(awk '$1 == "version" { print $2 }' <<<"$listing")
+  if [ -n "$current" ] && [ "$force" != true ] && ! version_newer "$version" "$current"; then
+    die "the feed has $current and $version is not newer (--force publishes it anyway)"
+  fi
+  for name in "${names[@]}"; do
+    hash=$(awk -v name="$name" '$1 != "version" && $2 == name { print $1 }' <<<"$listing")
+    if [ -z "$hash" ]; then
+      send+=("$name")
+    elif [ "$hash" = "$(sha256 "$out/$name" | cut -d ' ' -f 1)" ]; then
+      say "the feed already has $name"
+    else
+      die "$feed_host:$feed_dir/$name has other content; it is never replaced (remove it there to publish this build)"
+    fi
+  done
+  for name in "${send[@]}" latest-mac.yml; do
+    scp -q "$out/$name" "$feed_host:$feed_dir/.$name.tmp"
+  done
+  feed_ssh bash -s -- "$dir" "$feed_keep" "${send[@]}" <<'EOF'
+set -eu
+cd "$1"
+keep=$2
+shift 2
+for f; do mv -f ".$f.tmp" "$f"; done
 mv -f .latest-mac.yml.tmp latest-mac.yml
 latest=$(sed -n 's/^version: *//p' latest-mac.yml | tr -d "\"'")
-ls -1 | sed -n 's/^r1-code-\([0-9][0-9.]*\)-.*/\1/p' | sort -u -r -V | tail -n +$(($2 + 1)) |
+ls -1 | sed -n 's/^r1-code-\([0-9][0-9.]*\)-.*/\1/p' | sort -u -r -V | tail -n +$((keep + 1)) |
   while IFS= read -r version; do
     [ "$version" = "$latest" ] || rm -f -- "r1-code-$version-"*
   done
 EOF
 }
 
-feed_version() {
+# The version the feed serves over HTTPS, and the one the feed host keeps
+# when they differ, so a missing `tailscale serve` shows.
+feed_status() {
   [ -n "$feed_host" ] || {
     echo none
     return
   }
-  local version
-  version=$(ssh -o BatchMode=yes -o ConnectTimeout=5 "$feed_host" \
-    "sed -n 's/^version: *//p' $(printf '%q' "$feed_dir")/latest-mac.yml" 2>/dev/null) || true
-  echo "${version:-unknown} ($feed_host)"
+  local url served kept
+  kept=$(ssh -o BatchMode=yes -o ConnectTimeout=5 "$feed_host" \
+    "cat $(printf '%q' "$feed_dir")/latest-mac.yml" 2>/dev/null | yml_version) || true
+  if ! url=$(resolve_feed_url 2>/dev/null); then
+    echo "${kept:-unknown} on $feed_host; the feed URL is unknown"
+  elif served=$(served_version "$url") && [ -n "$served" ]; then
+    if [ -z "$kept" ] || [ "$kept" = "$served" ]; then
+      echo "$served ($url)"
+    else
+      echo "$served ($url), but $feed_host keeps $kept"
+    fi
+  else
+    echo "${kept:-unknown} on $feed_host, but $url does not serve it; see tailscale serve in docs/guides/r1hn.md"
+  fi
 }
 
-# Build the desktop app of $1 in its release, publish it to the feed and,
-# with $2 = true, install it into /Applications.
+# A clean worktree of the revision $1 for the desktop build, apart from the
+# releases the service runs, with its dependencies installed as a release's
+# are. Worktrees of earlier builds go first.
+desktop_worktree() {
+  local dir=$desktop_builds/${1:0:12} old
+  for old in "$desktop_builds"/*; do
+    if [ -e "$old" ]; then remove_release "$old"; fi
+  done
+  git -C "$repo" worktree prune
+  mkdir -p "$desktop_builds"
+  git -C "$repo" worktree add --quiet --detach "$dir" "$1"
+  (cd "$dir" && pnpm install --frozen-lockfile)
+}
+
+# Build the desktop app of $1 in its own worktree and, with $2 = true,
+# install it into /Applications. With $3 = true (no --allow-unsigned) the
+# build must be Developer ID signed and notarized and is published to the
+# feed; $4 = true (--force) publishes a revision off origin/main or a version
+# that is not newer than the feed's.
 desktop() {
-  local rev=$1 install=$2 short=${1:0:12} out url file build_args build_script
+  local rev=$1 install=$2 publish=$3 force=$4 short=${1:0:12} src out url file version served
+  local build_args build_script
   build_script=$(git -C "$repo" show "$rev:scripts/build-desktop-mac.sh" 2>/dev/null) || true
   [[ $build_script == *--out* ]] ||
     die "$short has no scripts/build-desktop-mac.sh with --out; build a newer revision"
+  if [ "$publish" = true ]; then
+    [[ $build_script == *--require-developer-id* ]] ||
+      die "$short's build-desktop-mac.sh cannot require a Developer ID; build a newer revision (--allow-unsigned builds it without publishing)"
+    if [ "$force" != true ] && ! git -C "$repo" merge-base --is-ancestor "$rev" origin/main 2>/dev/null; then
+      die "$short is not on origin/main; the feed takes main's builds only (--force publishes it anyway)"
+    fi
+  fi
   url=$(resolve_feed_url)
+  if [ "$publish" = true ]; then require_served "$url"; fi
   if [ "$install" = true ] && pgrep -f "/$app_name/Contents/MacOS/" >/dev/null; then
     die "quit $app_name before installing it"
   fi
-  build_release "$rev"
+  src=$desktop_builds/$short
+  desktop_worktree "$rev"
   out=$root/desktop-out/$short
   rm -rf "$root/desktop-out"
   mkdir -p "$out"
   build_args=(--feed-url "$url" --out "$out")
   [ "$install" = true ] || build_args+=(--no-install)
+  [ "$publish" = false ] || build_args+=(--require-developer-id)
   say "building the desktop app of $short for $url"
-  (cd "$releases/$short" && bash scripts/build-desktop-mac.sh "${build_args[@]}") ||
-    die "the desktop build of $short failed"
+  (cd "$src" && bash scripts/build-desktop-mac.sh "${build_args[@]}") ||
+    die "the desktop build of $short failed; $src is kept for inspection"
+  remove_release "$src"
+  git -C "$repo" worktree prune
   for file in latest-mac.yml 'r1-code-*.zip' 'r1-code-*.zip.blockmap' 'r1-code-*.dmg'; do
     compgen -G "$out/$file" >/dev/null || die "the desktop build left no $file in $out"
   done
-  say "publishing to $feed_host:$feed_dir"
-  publish_feed "$out"
-  say "the feed serves $(feed_version)"
+  if [ "$publish" = false ]; then
+    say "built $short without requiring a Developer ID; --allow-unsigned builds are not published"
+    return 0
+  fi
+  version=$(yml_version <"$out/latest-mac.yml")
+  [ -n "$version" ] || die "$out/latest-mac.yml names no version"
+  say "publishing $version to $feed_host:$feed_dir"
+  publish_feed "$out" "$version" "$force"
+  served=$(served_version "$url") || true
+  [ "$served" = "$version" ] ||
+    die "published $version, but ${url}latest-mac.yml serves ${served:-nothing}; check tailscale serve on $feed_host"
+  say "the feed serves $version at $url"
 }
 
 status() {
@@ -354,7 +571,7 @@ status() {
   # shellcheck disable=SC2012 # release names are revisions
   echo "releases: $(ls -1t "$releases" 2>/dev/null | tr '\n' ' ')"
   echo "serving:  $(serving_version || echo 'not answering')"
-  echo "feed:     $(feed_version)"
+  echo "feed:     $(feed_status)"
 }
 
 on_peer() {
@@ -374,6 +591,7 @@ lock() {
 
 main() {
   local mode=deploy here=true hosts=() checkout="" rev="" forward=() install=false
+  local publish=true force=false
   while [ $# -gt 0 ]; do
     case $1 in
     --all)
@@ -389,6 +607,8 @@ main() {
     --status) mode=status ;;
     --desktop) mode=desktop ;;
     --install) install=true ;;
+    --allow-unsigned) publish=false ;;
+    --force) force=true ;;
     --rev)
       rev=${2:?--rev needs a revision}
       shift
@@ -406,7 +626,8 @@ main() {
     shift
   done
   if { [ -n "$checkout" ] && [ -n "$rev" ]; } ||
-    { [ "$install" = true ] && [ "$mode" != desktop ]; } ||
+    { [ "$mode" != desktop ] && { [ "$install" = true ] || [ "$publish" = false ] || [ "$force" = true ]; }; } ||
+    { [ "$publish" = false ] && [ "$force" = true ]; } ||
     { [ "$mode" = desktop ] && { [ "$here" = false ] || [ ${#hosts[@]} -gt 0 ]; }; }; then
     usage >&2
     return 2
@@ -446,7 +667,7 @@ main() {
       fi
       rev=$(resolve_rev "${rev:-$pin}")
       if [ "$mode" = desktop ]; then
-        desktop "$rev" "$install"
+        desktop "$rev" "$install" "$publish" "$force"
       else
         deploy "$rev"
       fi

@@ -251,8 +251,8 @@ r1code-deploy --all           # このhostの後にhomelabへssh経由で同じr
 r1code-deploy --host homelab  # homelabだけ
 r1code-deploy ~/path/to/r1-code    # checkoutのcommit済みHEAD
 r1code-deploy --rev <rev>     # remoteのrevision
-r1code-deploy --rollback      # 1つ前のreleaseへ戻す。buildしない
-r1code-deploy --status        # current・previous・pin・release一覧・応答中のversion・feedのversion
+r1code-deploy --rollback      # 1つ前のreleaseへ戻す。buildしない。切り替え時のDB backupがあれば戻す
+r1code-deploy --status        # current・previous・pin・release一覧・応答中のversion・feedがHTTPSで配る版
 r1code-deploy --desktop       # Macでdesktop appをbuildしupdate feedへ公開する(後述)
 ```
 
@@ -271,14 +271,17 @@ health checkとrollback:
 1. `current`を切り替えてserviceを再起動する。Macは`launchctl kickstart -k`でhomelabは`systemctl --user restart`
 2. `~/.r1code/userdata/server-runtime.json`のpidが再起動前と変わるのを待つ
 3. そのfileの`origin`へenvironment descriptor(`/.well-known/r1code/environment`か改名前の`/.well-known/t3/environment`)を問い合わせる。`serverVersion`が返れば成功とする。`serverRevision`があればそのrevを照合する。無い古いhostではversionが`<version>+<rev>`の形のときだけrevを照合する
-4. 120秒(`R1CODE_DEPLOY_HEALTH_TIMEOUT`)以内に答えなければ`current`と`previous`を元に戻して再起動する。失敗したreleaseは調査用に残す
+4. 120秒(`R1CODE_DEPLOY_HEALTH_TIMEOUT`)以内に答えなければ`current`と`previous`を元に戻す。このdeployでDBをbackupしていればserviceを止めてbackupを`statev2.sqlite`へ戻してから起動する。backupが無ければ再起動するだけである。失敗したreleaseは調査用に残す
 5. 成功したら`current`・`previous`と新しい順に3つ(`R1CODE_DEPLOY_KEEP`)のreleaseを残す。それより古いものは消す
 
 state DBのbackup:
 
 - 動作中のrevisionと新しいrevisionで`apps/server/src/persistence/Migrations`が違うときは切り替える前に`~/.r1code/userdata/statev2.sqlite`を`sqlite3 .backup`で写す。判定できないときと`current`が無いときも写す
-- 写し先は`~/.local/share/r1code/backups/statev2-<日時>-<旧rev>.sqlite`である。新しい3つを残す
-- migrationは前進のみである。古いserverは新しいmigrationが記録されたDBでも起動するので`--rollback`はDBを戻さない。戻すときはserviceを止めてbackupを`statev2.sqlite`へ写す
+- 写し先は`~/.local/share/r1code/backups/statev2-<日時>-<旧rev>-<新rev>.sqlite`である。新しい3つを残す
+- DBを戻すときは置き換えられるDBを消さない。`statev2.sqlite`と`-wal`・`-shm`・`-journal`を同じdirectoryで`.failed-<日時>`(deployの失敗)か`.rolled-back-<日時>`(`--rollback`)を付けた名前へ移す
+- `--rollback`は`current`と`previous`でmigrationが違うとき、`previous`から`current`へ切り替えたときのbackup(`-<previousのrev>-<currentのrev>.sqlite`)を戻す。`current`で書いたthreadなどは脇へ移したDBにだけ残る
+- 該当するbackupが無いときはDBをそのままにしてその旨を表示する。新しいreleaseへ戻す向きではbackupは無く、新しいreleaseが起動時にmigrationを進める
+- 以前の名前`statev2-<日時>-<旧rev>.sqlite`のbackupは`--rollback`の対象にならない。必要ならserviceを止めて手で`statev2.sqlite`へ写す
 
 以前の`r1code-build`は`~/.local/share/r1code/src`をその場でbuildし`current`をそこへ向けていた。
 
@@ -352,26 +355,40 @@ r1code-deploy --desktop                  # r1codeRevのappをbuildしfeedへ公�
 r1code-deploy --desktop ~/path/to/r1-code    # checkoutのcommit済みHEAD
 r1code-deploy --desktop --rev <rev>      # remoteのrevision
 r1code-deploy --desktop --install        # 公開に加えてこのMacの/Applicationsへ入れる
+r1code-deploy --desktop --force          # origin/main外のrevや古い版でも公開する
+r1code-deploy --desktop --allow-unsigned # Developer IDを求めずbuildする。公開しない
 ```
 
-- serverのdeployと同じ`releases/<rev12>`のworktreeとlockを使う
-- buildはそのrevisionのr1-code repoにある`build-desktop-mac.sh`(`scripts/`)を`--feed-url <URL> --out <DIR> --no-install`で実行する
-- `--out`に対応しないrevisionでは止まる
+- serverのdeployとlockを共有する。buildは`~/.local/share/r1code/desktop-build/<rev12>`の専用worktreeで行い、serviceが動く`releases/`には触れない
+- worktreeは毎回作り直して`pnpm install --frozen-lockfile`を実行する。成功したら消し、失敗したら調査用に次の`--desktop`まで残す
+- buildはそのrevisionのr1-code repoにある`build-desktop-mac.sh`(`scripts/`)を`--feed-url <URL> --out <DIR> --no-install --require-developer-id`で実行する
+- `--require-developer-id`により`Developer ID Application`で署名されnotarizationを通ったbuildだけが公開される。どちらかが欠けるとbuildが失敗し何も公開しない
+- `--allow-unsigned`は`--require-developer-id`を渡さない。そのbuildはfeedへ公開せず、`--install`があればこのMacへ入れるだけである
+- `--out`か`--require-developer-id`に対応しないrevisionでは止まる。後者は`--allow-unsigned`ならbuildできる
 - 出力は`~/.local/share/r1code/desktop-out/<rev12>`に置く。前回の出力は消す
 - feed hostは`dotfiles.r1hn.serve.desktopFeed.host`である。Mac(`rmb.nix`)は`homelab`を持つ
 - feedのdirectoryは`desktopFeed.dir`(既定`~/.local/share/r1code/desktop-feed`)でportは`desktopFeed.port`(既定8448)
 - feed URLは`https://<feed hostのtailnet名>:<port>/`である。tailnet名は公開時に`ssh <host> tailscale status --json`の`Self.DNSName`から読むのでrepositoryに書かない
-- `R1CODE_DEPLOY_FEED_URL`があればそのURLを使う
+- `R1CODE_DEPLOY_FEED_URL`があればそのURLを使う。`https://`でないURLでは止まる
 - `--install`はappが起動中だと止まる。appを終了してから実行する
 - macOS以外のhostでは`--desktop`は止まる。`--all`と`--host`とは組み合わせない
 - 以前の`r1code-desktop-build`が使った`~/.local/share/r1code/desktop-src`は使わない。手で消してよい
 
+公開の条件:
+
+- 版は`<major>.<minor>.<commit数>`である。branchのbuildがmainより大きな番号を持たないよう、`origin/main`の祖先のrevisionだけを公開する(`git merge-base --is-ancestor`)
+- feedの`latest-mac.yml`の版以下の版は公開しない。版は数値で比べる
+- `--force`はこの2つの検査を外す。buildの後に検査するので、`--install`はその前にappを入れる
+- feedに同じ名前のfileがあればsha256で中身を比べる。同じなら送らず、違えば`--force`でも止まる。差し替えるときはfeed host上のfileを手で消す
+- buildの前にfeed URLがHTTPSで応答することを確かめる。応答しなければ`tailscale serve`の設定を案内して止まる
+
 feedの中身と公開の順序:
 
 - feedには`latest-mac.yml`と版ごとの`r1-code-<version>-<arch>.zip`・`.zip.blockmap`・`.dmg`を置く
-- 版ごとのfileを先にscpで送る。`latest-mac.yml`は一時名で送ってからfeed host上で`mv`する。appが中身の揃わない`latest-mac.yml`を読むことはない
+- どのfileも一時名(`.<name>.tmp`)でscpしてからfeed host上で`mv`する。版ごとのfileを先に、`latest-mac.yml`を最後に置き換える。appが途中までのfileや中身の揃わない`latest-mac.yml`を読むことはない
 - 公開の後に新しい3版のfileを残し、古い版を消す。版は名前の`r1-code-<version>-`から読み`sort -V`で比べる。`latest-mac.yml`が指す版は消さない
-- `r1code-deploy --status`の`feed:`行がfeed hostの`latest-mac.yml`の版を示す。読めなければ`unknown`になる
+- 公開の後に`curl -fsS <feed URL>latest-mac.yml`の`version:`が新しい版であることを確かめる。違えば失敗として止まる
+- `r1code-deploy --status`の`feed:`行は同じURLからHTTPSで読んだ版を示す。HTTPSで読めなければfeed hostに置かれた版と`does not serve it`を示す
 
 appの側:
 
@@ -382,32 +399,42 @@ appの側:
 
 #### 所有者が一度だけ行うこと
 
-homelabでfeedをtailnetへ公開する。読み取り専用のHTTPSで、tailnetの外には出ない:
+homelabのfeedは`homelab.nix`の`dotfiles.r1hn.serve.desktopFeed.serve = true`がtailnetへ公開する。
+systemd user oneshot `r1code-desktop-feed`がfeedのdirectoryを作り、起動のたびに`tailscale serve --bg --https=8448 <dir>`を実行する。読み取り専用のHTTPSで、tailnetの外には出ない。
 
-```bash
-mkdir -p ~/.local/share/r1code/desktop-feed
-tailscale serve --bg --https=8448 ~/.local/share/r1code/desktop-feed
-```
+- homelabのuserがTailscaleのoperatorである必要がある(`server/ansible/playbook.yml`の`tailscale set --operator`)
+- homelabへapplyした後に`systemctl --user status r1code-desktop-feed`と`tailscale serve status`で`:8448`を確かめる
+- Macの`r1code-deploy --status`の`feed:`行にURLが出れば配信されている
 
 Macでの署名とnotarization:
 
 - 署名には`Developer ID Application`のidentityを使う。`security find-identity -v -p codesigning`に出ることを確かめる
 - notarizationのprofileをkeychainへ保存する: `xcrun notarytool store-credentials r1code-notary --apple-id <apple id> --team-id 3V6FD4AP4M`。passwordにはApple Accountのapp用passwordを入れる
 - build scriptの既定のprofile名は`r1code-notary`である
-- identityかprofileが使えないとbuild scriptは警告して続ける
+- identityかprofileが使えないとbuild script単体は警告して続ける。`r1code-deploy --desktop`は`--require-developer-id`を渡すので止まる
 
-#### `~/.r1code/userdata`からの移行
+#### 以前のappからの移行
 
-以前のappは`~/.r1code/userdata`にclientのfileを置いていた。appを終了してから一度だけ写す:
+新しいappは初回起動時に改名前のElectron profile(`~/Library/Application Support/t3code-v2`)を`~/Library/Application Support/r1 code`へ自分で写す。
+`Local Storage`・`IndexedDB`・cookieなどもここで移る。
+写し終えると`r1 code/.legacy-profile-imported`を書く。markerが無い限り次の起動でも写し直す。既にあるfileは上書きしない。
 
-```bash
-src=~/.r1code/userdata dst="$HOME/Library/Application Support/r1 code"
-mkdir -p "$dst"
-[ -f "$src/client-settings.json" ] && cp -a "$src/client-settings.json" "$dst/"
-[ -f "$src/desktop-settings.json" ] && jq 'del(.localEnvironmentEnabled)' "$src/desktop-settings.json" > "$dst/desktop-settings.json"
-[ -d "$src/browser-artifacts" ] && cp -a "$src/browser-artifacts" "$dst/"
-```
+- `r1 code`のdirectoryは手で作らない。appより先に作ってもmarkerで判定するので写しは行われるが、手で置いたfileがprofileのfileより優先される
+- 写しに失敗した起動では旧profileのまま動き、markerは書かれない。次の起動で再び写す
+- profileに`client-settings.json`・`connection-catalog.json`・`saved-environments.json`があればprofileと一緒に移る
 
-- `desktop-settings.json`の`localEnvironmentEnabled`は写さない。appは内蔵serverを持たないので要らない
-- 写した後にappを起動し、設定とenvironmentとbrowserの成果物が見えることを確かめる
-- 確かめた後に`~/.r1code/userdata`の`client-settings.json`・`desktop-settings.json`・`browser-artifacts/`を消してよい。`statev2.sqlite`などserverのfileは`r1code` serviceが使うので消さない
+手順:
+
+1. 以前のappを終了する
+2. 新しいappを入れて一度起動する(`r1code-deploy --desktop --install`かfeedからの更新)
+3. markerを確かめる
+
+   ```bash
+   ls -la "$HOME/Library/Application Support/r1 code/.legacy-profile-imported"
+   ```
+
+4. markerが無ければappを終了してもう一度起動する。それでも無ければ`~/Library/Application Support/r1 code/logs/`のlogで`could not copy the user data used before the rename`を確かめる
+5. 設定・environment・下書きが見えることを確かめる
+
+- `t3code-v2`は写した後も変更しない。確かめた後に手で消してよい
+- 以前のappが`~/.r1code/userdata`に置いた`client-settings.json`・`desktop-settings.json`・`browser-artifacts/`は新しいappが読まない。serviceのfileと一緒に残しておく。`statev2.sqlite`などserverのfileは`r1code` serviceが使うので消さない
