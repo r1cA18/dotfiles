@@ -57,7 +57,12 @@ in
     # Times and tasks, the assistant, and runs the jobs in ~/vault/40_AI/r1/jobs
     # (times-triage, deadline-allocation, weekly-review, the nightly feed).
     # Every other host is a coding worker.
-    r1hn.serve.role = "primary";
+    r1hn.serve = {
+      role = "primary";
+      # The desktop app's update feed that `r1code-deploy --desktop` publishes
+      # to from the Mac, served on the tailnet.
+      desktopFeed.serve = true;
+    };
 
     # GitHub signing uses the host file key ~/.ssh/github-signing, not 1Password.
     git.signing.backend = "file";
