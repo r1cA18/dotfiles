@@ -24,6 +24,11 @@
 # its state in `~/.r1code` and never reads `~/.t3`; the one-time data import
 # and the rollback are in docs/guides/r1hn.md.
 #
+# The Mac's r1 code desktop app is a client only: it pairs with the r1code
+# services and keeps its data in `~/Library/Application Support/r1 code`.
+# `r1code-deploy --desktop` builds it and publishes it to the update feed on
+# `desktopFeed.host`, which the app reads for updates.
+#
 # `~/.config/r1hn/config.toml` stays the owner's file (r1hnd's console writes
 # it too). Activation merges only the keys in `managedSettings` into it and
 # keeps the rest, so private keys ([push], groups, [env.<group>]) live there
@@ -47,9 +52,6 @@ let
   r1codeRev = "b22506e9ccf8a244d7772ca54a8de3243f51bab7";
   ledger = "${config.xdg.configHome}/r1hn/accounts.toml";
   logDir = "${home}/Library/Logs/r1hn";
-  # The r1 code desktop app keeps its settings in `~/.r1code`, the home it
-  # shares with the r1code service.
-  desktopSettings = [ "${home}/.r1code/userdata/desktop-settings.json" ];
   launchdLabel = name: "org.dotfiles.${name}";
   configToml = "${config.xdg.configHome}/r1hn/config.toml";
   # launchd and systemd user services start without LANG (POSIX C locale),
@@ -120,8 +122,10 @@ let
   );
 
   # Build a revision of r1 code into its own release, switch the service to
-  # it, check that it answers and go back when it does not. The logic is in
-  # r1code-deploy.sh; docs/guides/r1hn.md has the usage.
+  # it, check that it answers and go back when it does not; on macOS also
+  # build the desktop app and publish it to the update feed. The logic is in
+  # r1code-deploy.sh; docs/guides/r1hn.md has the usage. ssh and scp come from
+  # the system, which reads the owner's ssh config.
   deployService = if isDarwin then "launchd:${launchdLabel "r1code"}" else "systemd:r1code";
   r1codeDeploy = pkgs.writeShellApplication {
     name = "r1code-deploy";
@@ -134,6 +138,11 @@ let
       pkgs.curl
       pkgs.jq
       pkgs.sqlite
+    ]
+    # The desktop app's native modules.
+    ++ lib.optionals isDarwin [
+      pkgs.rustc
+      pkgs.cargo
     ];
     text = ''
       R1CODE_DEPLOY_ROOT=${lib.escapeShellArg r1codeRoot}
@@ -142,48 +151,13 @@ let
       R1CODE_DEPLOY_PIN=${r1codeRev}
       R1CODE_DEPLOY_SERVICE=${deployService}
       R1CODE_DEPLOY_PEERS=${lib.escapeShellArg (lib.concatStringsSep " " cfg.deployPeers)}
+      R1CODE_DEPLOY_FEED_HOST=${
+        lib.escapeShellArg (if cfg.desktopFeed.host == null then "" else cfg.desktopFeed.host)
+      }
+      R1CODE_DEPLOY_FEED_DIR=${lib.escapeShellArg cfg.desktopFeed.dir}
+      R1CODE_DEPLOY_FEED_PORT=${toString cfg.desktopFeed.port}
     ''
     + builtins.readFile ./r1code-deploy.sh;
-  };
-
-  # Build r1 code's desktop app and install it as /Applications/r1 code.app
-  # (macOS). It builds `r1codeRev` in a clone of its own, apart from the
-  # service's releases, or the HEAD of a checkout given as the argument. The
-  # app has no update feed and is signed with the
-  # keychain's Apple Development identity, or ad hoc; see the revision's
-  # scripts/build-desktop-mac.sh.
-  r1codeDesktopBuild = pkgs.writeShellApplication {
-    name = "r1code-desktop-build";
-    runtimeInputs = [
-      node
-      pkgs.pnpm
-      pkgs.git
-      pkgs.rustc
-      pkgs.cargo
-    ];
-    text = ''
-      if [ $# -gt 0 ]; then
-        src=$(cd "$1" && pwd)
-      else
-        src=${r1codeRoot}/desktop-src
-        if [ ! -d "$src/.git" ]; then
-          git clone ${r1codeRepo} "$src"
-        fi
-        git -C "$src" fetch --quiet origin
-        git -C "$src" checkout --quiet --detach ${r1codeRev}
-      fi
-      cd "$src"
-      if [ -n "$(git status --porcelain)" ]; then
-        echo "r1code-desktop-build: $src has uncommitted changes" >&2
-        exit 1
-      fi
-      if [ ! -f scripts/build-desktop-mac.sh ]; then
-        echo "r1code-desktop-build: $(git rev-parse --short HEAD) has no scripts/build-desktop-mac.sh" >&2
-        exit 1
-      fi
-      pnpm install --frozen-lockfile
-      bash scripts/build-desktop-mac.sh
-    '';
   };
 
   # The CLI of the same build, for `r1code pair` and `r1code status`. Do not
@@ -303,6 +277,27 @@ in
       default = [ ];
       description = "ssh hosts that `r1code-deploy --all` deploys to after this one.";
     };
+    desktopFeed = {
+      host = lib.mkOption {
+        type = lib.types.nullOr lib.types.str;
+        default = null;
+        description = ''
+          ssh host that keeps the r1 code desktop app's update feed, where
+          `r1code-deploy --desktop` publishes. `tailscale serve` on that host
+          publishes the directory (docs/guides/r1hn.md).
+        '';
+      };
+      dir = lib.mkOption {
+        type = lib.types.str;
+        default = "~/.local/share/r1code/desktop-feed";
+        description = "Feed directory on the feed host; `~/` and relative paths are under its home.";
+      };
+      port = lib.mkOption {
+        type = lib.types.port;
+        default = 8448;
+        description = "HTTPS port of `tailscale serve` for the feed; the feed URL is `https://<feed host's tailnet name>:<port>/`.";
+      };
+    };
   };
 
   config = lib.mkMerge [
@@ -313,7 +308,6 @@ in
         r1codeDeploy
         r1codeCli
       ]
-      ++ lib.optionals isDarwin [ r1codeDesktopBuild ]
       # dsh for the sessions r1hnd runs on dsh; macOS gets it from packages.nix.
       ++ lib.optionals isLinux [ pkgs.deepseek-harness ];
 
@@ -403,30 +397,6 @@ in
       # launchd does not create the directory of StandardOutPath.
       home.activation.prepareR1hnLogs = lib.hm.dag.entryBefore [ "setupLaunchAgents" ] ''
         run ${pkgs.coreutils}/bin/install -d -m 700 ${lib.escapeShellArg logDir}
-      '';
-
-      # The desktop app would otherwise start its own server in the home the
-      # r1code service owns. With the local environment off it only connects
-      # to environments added by pairing (r1code here and on homelab). Kept off on every activation;
-      # the files are merged so the apps' other settings stay.
-      # The client separation of r1 code removes this and replaces
-      # r1code-desktop-build (docs/guides/r1hn.md).
-      home.activation.desktopClientOnly = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
-        for settings in ${lib.escapeShellArgs desktopSettings}; do
-          current='{}'
-          if [ -s "$settings" ]; then
-            current=$(${pkgs.jq}/bin/jq -c . "$settings") || current=""
-          fi
-          if [ -z "$current" ]; then
-            warnEcho "desktop: $settings is not JSON; set localEnvironmentEnabled to false by hand"
-          elif [ "$(${pkgs.jq}/bin/jq -r '.localEnvironmentEnabled' <<<"$current")" != false ]; then
-            run ${pkgs.coreutils}/bin/install -d -m 700 "$(dirname "$settings")"
-            if [ -z "''${DRY_RUN:-}" ]; then
-              ${pkgs.jq}/bin/jq '.localEnvironmentEnabled = false' <<<"$current" > "$settings.tmp"
-              mv "$settings.tmp" "$settings"
-            fi
-          fi
-        done
       '';
 
       launchd.agents = {

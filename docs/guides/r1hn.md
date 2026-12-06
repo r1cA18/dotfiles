@@ -252,7 +252,8 @@ r1code-deploy --host homelab  # homelabだけ
 r1code-deploy ~/path/to/r1-code    # checkoutのcommit済みHEAD
 r1code-deploy --rev <rev>     # remoteのrevision
 r1code-deploy --rollback      # 1つ前のreleaseへ戻す。buildしない
-r1code-deploy --status        # current・previous・pin・release一覧・応答中のversion
+r1code-deploy --status        # current・previous・pin・release一覧・応答中のversion・feedのversion
+r1code-deploy --desktop       # Macでdesktop appをbuildしupdate feedへ公開する(後述)
 ```
 
 - 本体は`nix/home-manager/programs/r1code-deploy.sh`である。`r1hnd-service.nix`がpathとserviceを渡す。testは`tests/r1code-deploy.test.ts`
@@ -285,6 +286,8 @@ state DBのbackup:
 - `src`はpruneの対象外である。新しいreleaseで動くことを確かめた後に手で消す
 
 ### T3からのdata移行
+
+この節と次の節は2026-11の移行の記録である。`~/.t3`・`~/.config/t3-r1hn/env`・`T3CODE_*`は移行元の名前で、今の構成では使わない。
 
 r1 codeは`~/.t3`を読まない。hostごとに一度だけ手で移す。手順の元はr1-code repoの`import-from-t3.md`である。
 
@@ -327,31 +330,82 @@ r1 codeは`~/.t3`を読まない。hostごとに一度だけ手で移す。手�
 ### Macのdesktop app
 
 Macではr1 code自身のdesktop app(`/Applications/r1 code.app`)をclientとして使う。
-Electronのbuildは重いので`dot apply`では作らない。必要なときに次を実行する:
+
+- appはserverを同梱しない。pairingで追加したenvironment(このMacとhomelabの`r1code` service)へ接続するだけである
+- appのdataは`~/Library/Application Support/r1 code`にある。appは`~/.r1code`を読み書きしない
+- 初回起動時にappは以前のElectron data(`~/Library/Application Support/t3code-v2`)を一度だけ`r1 code`へ写す。以後はT3 Codeとdataを共有しない
+- 以前のT3 Code cask(`t3-code`)は宣言から外した。Homebrewの`cleanup`は`none`なので消すときは`brew uninstall --cask t3-code`を実行する
+
+environmentの追加(初回):
+
+1. このMacの`r1code`のpairing URLを出す: `r1code pair`。loopbackのURLになる
+2. appのSettings → Environments → Add environmentでURLを貼り「this Mac」として追加する
+3. homelabは同じ手順でhomelabの`r1code pair`のURLを使う。tailnetで到達する
+
+#### 更新の公開
+
+appはelectron-updater(generic provider)でhomelabのupdate feedから更新する。
+Electronのbuildは重いので`dot apply`では作らない。新しい版を出すときにMacで次を実行する:
 
 ```bash
-r1code-desktop-build
+r1code-deploy --desktop                  # r1codeRevのappをbuildしfeedへ公開する
+r1code-deploy --desktop ~/path/to/r1-code    # checkoutのcommit済みHEAD
+r1code-deploy --desktop --rev <rev>      # remoteのrevision
+r1code-deploy --desktop --install        # 公開に加えてこのMacの/Applicationsへ入れる
 ```
 
-- 引数なしでは`~/.local/share/r1code/desktop-src`へcloneし`r1codeRev`をbuildする。serviceが動かす`src`のbuildは作り直さない
-- 引数にcheckoutを渡すとそのHEADをbuildする。未commitの変更があると止まる
-- 中身はr1-codeのrepositoryにある`build-desktop-mac.sh`(`scripts/`)である。そのrevisionに無いと止まる
-- update feedを埋め込まない(`R1CODE_DESKTOP_UPDATE_REPOSITORY`を外す)。appは更新を確認しない
-- keychainのApple Development identityで署名する。無ければad hocで署名する。notarizeしないのでこのMac専用である
-- 起動中のappは置き換えない。appを終了してから実行する
-- 以前のT3 Code cask(`t3-code`)は宣言から外した。Homebrewの`cleanup`は`none`なので消すときは`brew uninstall --cask t3-code`を実行する
-- T3 Codeとr1 codeのappは同じElectronのdata(`~/Library/Application Support/t3code-v2`)を使う。同時に起動しない
+- serverのdeployと同じ`releases/<rev12>`のworktreeとlockを使う
+- buildはそのrevisionのr1-code repoにある`build-desktop-mac.sh`(`scripts/`)を`--feed-url <URL> --out <DIR> --no-install`で実行する
+- `--out`に対応しないrevisionでは止まる
+- 出力は`~/.local/share/r1code/desktop-out/<rev12>`に置く。前回の出力は消す
+- feed hostは`dotfiles.r1hn.serve.desktopFeed.host`である。Mac(`rmb.nix`)は`homelab`を持つ
+- feedのdirectoryは`desktopFeed.dir`(既定`~/.local/share/r1code/desktop-feed`)でportは`desktopFeed.port`(既定8448)
+- feed URLは`https://<feed hostのtailnet名>:<port>/`である。tailnet名は公開時に`ssh <host> tailscale status --json`の`Self.DNSName`から読むのでrepositoryに書かない
+- `R1CODE_DEPLOY_FEED_URL`があればそのURLを使う
+- `--install`はappが起動中だと止まる。appを終了してから実行する
+- macOS以外のhostでは`--desktop`は止まる。`--all`と`--host`とは組み合わせない
+- 以前の`r1code-desktop-build`が使った`~/.local/share/r1code/desktop-src`は使わない。手で消してよい
 
-desktop appは通常は内蔵serverを起動する。
-`r1hnd-service.nix`のactivationが`~/.r1code/userdata/desktop-settings.json`の`localEnvironmentEnabled`を毎回falseにする。
-falseのdesktopは内蔵serverを起動せず、pairingで追加したenvironmentだけを使う。
-appは`r1code` serviceと同じ`~/.r1code`をhomeにするが、serverはserviceだけが動かす。
+feedの中身と公開の順序:
 
-appとserverの分離(次の段階)で、appは同梱serverを持たないclientになる。
-そのときに`desktopClientOnly`のactivationと`r1code-desktop-build`を外し、appの更新の仕組みに置き換える。
+- feedには`latest-mac.yml`と版ごとの`r1-code-<version>-<arch>.zip`・`.zip.blockmap`・`.dmg`を置く
+- 版ごとのfileを先にscpで送る。`latest-mac.yml`は一時名で送ってからfeed host上で`mv`する。appが中身の揃わない`latest-mac.yml`を読むことはない
+- 公開の後に新しい3版のfileを残し、古い版を消す。版は名前の`r1-code-<version>-`から読み`sort -V`で比べる。`latest-mac.yml`が指す版は消さない
+- `r1code-deploy --status`の`feed:`行がfeed hostの`latest-mac.yml`の版を示す。読めなければ`unknown`になる
 
-desktopへのenvironmentの追加:
+appの側:
 
-1. Macの`r1code`のpairing URLを出す: `r1code pair`
-2. desktopのSettings → Connections → Add environmentで「Remote link」を選び、URLを貼る
-3. homelabは同じ手順でhomelabの`r1code pair`のURLを使う。tailnetで到達する
+- appはfeedを確認し、新しい版を見つけるとdownloadする
+- appの終了時に入れ替わる。すぐに入れ替えるときは「更新があります」ボタンを押す
+
+#### 所有者が一度だけ行うこと
+
+homelabでfeedをtailnetへ公開する。読み取り専用のHTTPSで、tailnetの外には出ない:
+
+```bash
+mkdir -p ~/.local/share/r1code/desktop-feed
+tailscale serve --bg --https=8448 ~/.local/share/r1code/desktop-feed
+```
+
+Macでの署名とnotarization:
+
+- 署名には`Developer ID Application`のidentityを使う。`security find-identity -v -p codesigning`に出ることを確かめる
+- notarizationのprofileをkeychainへ保存する: `xcrun notarytool store-credentials r1code-notary --apple-id <apple id> --team-id 3V6FD4AP4M`。passwordにはApple Accountのapp用passwordを入れる
+- build scriptの既定のprofile名は`r1code-notary`である
+- identityかprofileが使えないとbuild scriptは警告して続ける
+
+#### `~/.r1code/userdata`からの移行
+
+以前のappは`~/.r1code/userdata`にclientのfileを置いていた。appを終了してから一度だけ写す:
+
+```bash
+src=~/.r1code/userdata dst="$HOME/Library/Application Support/r1 code"
+mkdir -p "$dst"
+[ -f "$src/client-settings.json" ] && cp -a "$src/client-settings.json" "$dst/"
+[ -f "$src/desktop-settings.json" ] && jq 'del(.localEnvironmentEnabled)' "$src/desktop-settings.json" > "$dst/desktop-settings.json"
+[ -d "$src/browser-artifacts" ] && cp -a "$src/browser-artifacts" "$dst/"
+```
+
+- `desktop-settings.json`の`localEnvironmentEnabled`は写さない。appは内蔵serverを持たないので要らない
+- 写した後にappを起動し、設定とenvironmentとbrowserの成果物が見えることを確かめる
+- 確かめた後に`~/.r1code/userdata`の`client-settings.json`・`desktop-settings.json`・`browser-artifacts/`を消してよい。`statev2.sqlite`などserverのfileは`r1code` serviceが使うので消さない
