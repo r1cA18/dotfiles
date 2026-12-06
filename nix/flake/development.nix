@@ -53,11 +53,6 @@ in
       scripts = ../../server/scripts;
       playbook = ../../server/ansible;
     };
-    wsl = ansibleCheck {
-      name = "wsl";
-      scripts = ../../windows/wsl;
-      playbook = ../../windows/wsl;
-    };
   };
   devShells.default = pkgs.mkShell {
     inherit (hooks) shellHook;

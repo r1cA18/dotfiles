@@ -40,7 +40,6 @@ dotfiles/
 │   │   ├── hosts/            # host固有profile。home.nixとOSのprofileを読む
 │   │   │   ├── rmb.nix       # Mac (RMB)
 │   │   │   ├── homelab.nix   # Ubuntu homelabとSyncthing folder
-│   │   │   ├── rwc.nix       # Windows PCのWSL (Ubuntu)
 │   │   │   └── olympus-legacy.nix # r1hn jobsへ移行中のOlympus unit
 │   │   └── programs/         # 各プログラムの設定
 │   │       ├── packages.nix  # パッケージ、PATH、環境変数
@@ -87,9 +86,8 @@ dotfiles/
 │   └── README.md            # bootstrap・data同期・検証
 │
 ├── windows/                 # Windows PC (rwc)。詳細はdocs/guides/windows.md
-│   ├── setup.ps1            # sshd・winget configure・WSL導入
-│   ├── configuration.dsc.yaml # wingetのアプリとOS設定
-│   └── wsl/                 # WSL内のsystem設定 (Ansible) とwsl-apply
+│   ├── setup.ps1            # sshd・winget configure
+│   └── configuration.dsc.yaml # wingetのアプリとOS設定
 │
 ├── claude/                  # Claude Code設定（~/.claude/へリンク）
 │   ├── rules/               # ドメイン別ルール（常時ロード）
@@ -405,7 +403,6 @@ dotfilesの操作は実行file`dot`(`nix/home-manager/programs/dot.nix`と`dot.s
 | macOS                   | `dot apply`        | `nh darwin switch ~/dotfiles -H <hostname>`  | `dr`       |
 | Linux user設定          | `dot apply`        | `nh home switch ~/dotfiles -c r1ca18@<host>` | `dr`       |
 | Linux system + user設定 | `dot server apply` | `nix run ~/dotfiles#server-apply`            | なし       |
-| WSL system + user設定   | なし               | `nix run ~/dotfiles#wsl-apply`               | なし       |
 
 更新は`dot update`が行う。各module所有の`dot-update-<段階>`を順に呼び、macOSでは最後に`brew update`と`brew upgrade`を実行する。Homebrewの更新はactivationでは行わない(`homebrew.onActivation.autoUpdate = false`)。
 
@@ -428,7 +425,6 @@ dotfilesの操作は実行file`dot`(`nix/home-manager/programs/dot.nix`と`dot.s
 - host output:
   - `darwinConfigurations.RMB`: macOS workstation設定
   - `homeConfigurations."r1ca18@homelab"`: Ubuntu homelab設定
-  - `homeConfigurations."r1ca18@rwc"`: Windows PCのWSL設定
 
 ### プロジェクトごとの開発環境を作る
 
