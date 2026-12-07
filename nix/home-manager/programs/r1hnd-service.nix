@@ -50,7 +50,7 @@ let
   r1codeHome = "${home}/.r1code";
   # The revision of r1cA18/r1-code that `r1code-deploy` deploys by default.
   r1codeRepo = "git@github.com:r1cA18/r1-code.git";
-  r1codeRev = "f61c0ad1d6f07945934838dbe5ed4156f9abf4e7";
+  r1codeRev = "ab9de090834bfae179f8bd4f27b14d06afae3e6d";
   ledger = "${config.xdg.configHome}/r1hn/accounts.toml";
   feedDir =
     if lib.hasPrefix "/" cfg.desktopFeed.dir then
