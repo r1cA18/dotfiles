@@ -68,6 +68,54 @@
         "type": "github"
       }
     },
+    "claude-plugins-community": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1796161320,
+        "narHash": "sha256-OCxRusicCAFF2T7CZkQEe9aNbHCI9xt5ee8GF9EW70Y=",
+        "owner": "anthropics",
+        "repo": "claude-plugins-community",
+        "rev": "456db8779f3333f235c86169cc40b45457407a87",
+        "type": "github"
+      },
+      "original": {
+        "owner": "anthropics",
+        "repo": "claude-plugins-community",
+        "type": "github"
+      }
+    },
+    "cloudflare-security-audit": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1789414134,
+        "narHash": "sha256-oVVACjotkHvllQGxEP8yWaEt4c3GxT0d909TUM5P3NM=",
+        "owner": "cloudflare",
+        "repo": "security-audit-skill",
+        "rev": "c1c8a8c1471069fb0e188eeaff69b8e8db6564a8",
+        "type": "github"
+      },
+      "original": {
+        "owner": "cloudflare",
+        "repo": "security-audit-skill",
+        "type": "github"
+      }
+    },
+    "cursor-plugins": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1796680215,
+        "narHash": "sha256-Ksri19Pl1sOiZ4bhy+iD6VBhNui4J0s83CT3g8jR0yE=",
+        "owner": "cursor",
+        "repo": "plugins",
+        "rev": "bcb1b6a7e2ff21ce0adcc5810bf5fbfb5879805a",
+        "type": "github"
+      },
+      "original": {
+        "owner": "cursor",
+        "repo": "plugins",
+        "type": "github"
+      }
+    },
     "flake-compat": {
       "flake": false,
       "locked": {
@@ -102,6 +150,22 @@
       "original": {
         "owner": "cachix",
         "repo": "git-hooks.nix",
+        "type": "github"
+      }
+    },
+    "goldie-skill": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1791279214,
+        "narHash": "sha256-/LRac1O6idb65RS2RNBi1HOAp7ha2XtwqqsMTXcZ5Ko=",
+        "owner": "kacperkapusciak",
+        "repo": "goldie",
+        "rev": "699578cefe908141433489125599d12a29a9f8db",
+        "type": "github"
+      },
+      "original": {
+        "owner": "kacperkapusciak",
+        "repo": "goldie",
         "type": "github"
       }
     },
@@ -294,6 +358,22 @@
         "type": "github"
       }
     },
+    "ponytail-skill": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1795314718,
+        "narHash": "sha256-5m6JW3U6EMYUg4YVLh7nRRTWGY3shrFQ0wK0bediVFc=",
+        "owner": "DietrichGebert",
+        "repo": "ponytail",
+        "rev": "ebd8654c2c627f721eb8f9c0d1bd4090a29f9e10",
+        "type": "github"
+      },
+      "original": {
+        "owner": "DietrichGebert",
+        "repo": "ponytail",
+        "type": "github"
+      }
+    },
     "r1hn": {
       "inputs": {
         "nixpkgs": [
@@ -322,7 +402,11 @@
         "anthropic-skills": "anthropic-skills",
         "app-store-screenshots": "app-store-screenshots",
         "claude-plugin-codex": "claude-plugin-codex",
+        "claude-plugins-community": "claude-plugins-community",
+        "cloudflare-security-audit": "cloudflare-security-audit",
+        "cursor-plugins": "cursor-plugins",
         "git-hooks-nix": "git-hooks-nix",
+        "goldie-skill": "goldie-skill",
         "gsap-skills": "gsap-skills",
         "home-manager": "home-manager",
         "huggingface-skills": "huggingface-skills",
@@ -334,14 +418,33 @@
         "nixpkgs": "nixpkgs",
         "notebooklm-skill": "notebooklm-skill",
         "openai-skills": "openai-skills",
+        "ponytail-skill": "ponytail-skill",
         "r1hn": "r1hn",
+        "stageshow-skill": "stageshow-skill",
         "swiftui-agent-skill": "swiftui-agent-skill",
         "taste-skill": "taste-skill",
         "trailofbits-skills": "trailofbits-skills",
         "treefmt-nix": "treefmt-nix",
         "typst-skills": "typst-skills",
         "unslop": "unslop",
-        "unslop-ui": "unslop-ui"
+        "unslop-ui": "unslop-ui",
+        "yomiyasu-skill": "yomiyasu-skill"
+      }
+    },
+    "stageshow-skill": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1793849065,
+        "narHash": "sha256-23vysV6e5emspdlr4lOfaKc205ZTbFr8SKICwT6hLyY=",
+        "owner": "benjitaylor",
+        "repo": "skills",
+        "rev": "299140fafd08df55a9c234e610c3f64af3f45531",
+        "type": "github"
+      },
+      "original": {
+        "owner": "benjitaylor",
+        "repo": "skills",
+        "type": "github"
       }
     },
     "swiftui-agent-skill": {
@@ -460,6 +563,22 @@
         "owner": "felipebasurto",
         "repo": "unslop-ui",
         "rev": "cd891160453f26aaacc569bad96a8d10d595076d",
+        "type": "github"
+      }
+    },
+    "yomiyasu-skill": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1795594822,
+        "narHash": "sha256-fFMFGMrXDIhUTHnzn/wFU3rRw2mFw2diGf2lT9iXxiw=",
+        "owner": "nanaism",
+        "repo": "yomiyasu",
+        "rev": "3979c750b5e1fe9892bd47bb354f0fb51d534ff2",
+        "type": "github"
+      },
+      "original": {
+        "owner": "nanaism",
+        "repo": "yomiyasu",
         "type": "github"
       }
     }
