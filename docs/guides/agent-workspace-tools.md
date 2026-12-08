@@ -52,6 +52,17 @@ CodexとClaude Codeのintegration installerは、設定ファイルを書き換�
 - Monitor間はworkspaceではなくwindowを移動する
 - 操作はmoNa2のZMK Window layerから送る。キー配置は`r1cA18/zmk-config-moNa2-v2`のREADMEで管理する
 
+#### 画面輝度キーとの衝突確認
+
+2026-12-07時点で`nix/home-manager/programs/aerospace.nix`と`karabiner/karabiner.json`を確認した結果、画面輝度キーと衝突するbindingは無い。
+
+- AeroSpaceのbindingはすべて`alt`(Option)修飾付きの文字・数字・`comma`・`period`・`tab`・`space`で、輝度キー(F1/F2・fnキー・media key)は使わない
+- Karabinerのsimple modificationとcomplex modificationは文字キーのremapと`Right cmd`・`caps_lock`だけで、輝度キーを書き換えない
+- `Option+輝度キー`はmacOSの輝度の微調整に使われる。AeroSpaceは`alt`+輝度キーをbindしないため競合しない
+- 実機でキーが効かない場合の原因はAeroSpace以外(外部displayの輝度制御可否・キーボード側のlayer)を先に疑う。ZMKのlayerに輝度キーを置く場合は`alt`修飾が付かない層に置く
+
+実機での最終確認は未実施。
+
 AeroSpaceは設定に不正なkeyがあると再読み込みに失敗し、古い設定のまま動き続ける。設定を変えたら`dr`の後に`aerospace reload-config --dry-run`で検証する。
 
 ## 保留した設定
@@ -80,6 +91,16 @@ HammerspoonはAeroSpaceやKarabinerの代替にしない。次のような他ツ
 
 - AeroSpace Tiling Window Manager: AeroSpaceのshortcut表示・設定ファイルを開く・workspace内のapp切替
 - Hammerspoon: Hammerspoonで登録したscriptの一覧・実行
+
+#### File Searchから選択したdirectoryをGhosttyで開く
+
+Raycastの`Search Files`で選んだdirectoryは、Action Panel(`Cmd+K`)の`Open With...`でGhosttyを選んで開く。`open -a Ghostty <directory>`と同じ動作でそのdirectoryをworking directoryにした新しいwindowが開く。
+
+- Raycastの`Search Files`のAction Panelで`Open With...`を`Ghostty`にしてよく使う操作として固定する(Raycast側の設定でdotfilesでは管理しない)
+- Quicklinkや拡張を追加する前に、この標準操作で頻度と不満を確認する
+- 候補の精度やsnippetの調整はRaycast側の設定で行い、必要になったら`RaycastExtensions`のScript Commandとして`open -a Ghostty "$1"`を追加する
+
+実機での最終確認は未実施。
 
 Herdr用の実用的な公開Raycast extensionは未確認で、見つかった`shippy/raycast-herdr`は実装前のscaffoldだった。必要になったら`herdr status`を利用するRaycast Script Commandから始める。
 
