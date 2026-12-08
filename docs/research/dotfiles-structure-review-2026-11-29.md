@@ -19,7 +19,7 @@ agent資産の管理と検査の入口(`scripts/check`)は、比べたどのrepo
 - [確認] host fileがあるのはhomelabとrwcだけで、Mac(RMB)にはない。Mac専用のmoduleは`nix/flake/configurations.nix`の`mkDarwinConfig`に直接書かれている
 - [確認] `scripts/check full`は整形・lint・unit testだけを行い、`darwinConfigurations`と`homeConfigurations`を評価しない。CIの`build.yaml`は手動実行に限られている
 - [確認] homelabのprofileは`inputs.r1hn.homeManagerModules.capabilities`を読み込む。そのため非対話の環境では評価が止まる。2026-11-29にhomelab上で、private repositoryの取得に失敗するのを観測した。`flake.nix`と`programs/r1hn.nix`の「CIは取得しない」という説明と矛盾している
-- [確認] `windows/wsl/playbook.yml`は`server/ansible/playbook.yml`の一部と同じ作業をしている。対象はNixのcache、Tailscale、SSH
+- [確認] WSL用のAnsible playbook(現在は削除済み)は`server/ansible/playbook.yml`の一部と同じ作業をしている。対象はNixのcache、Tailscale、SSH
 - [確認] 移行途中のものが残っている
   - `nix/home-manager/hosts/olympus-legacy.nix`
   - `archive/`

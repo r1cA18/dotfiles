@@ -1,9 +1,8 @@
 #Requires -RunAsAdministrator
 # Bring Windows on rwc to the state this directory declares.
 # Run from an elevated PowerShell signed in as r1ca18. Every step can run again;
-# rerun after editing configuration.dsc.yaml, wslconfig or terminal-fragment.json.
+# rerun after editing configuration.dsc.yaml.
 $ErrorActionPreference = 'Stop'
-$distro = 'Ubuntu-26.04'
 $githubKeys = 'https://github.com/r1cA18.keys'
 
 function Step([string]$message) { Write-Host "setup: $message" }
@@ -36,28 +35,4 @@ winget configure --file "$PSScriptRoot\configuration.dsc.yaml" `
     --accept-configuration-agreements --disable-interactivity
 if ($LASTEXITCODE -ne 0) { throw "winget configure failed with exit code $LASTEXITCODE" }
 
-Step 'WSL and Windows Terminal settings'
-Copy-Item -Path "$PSScriptRoot\wslconfig" -Destination "$env:USERPROFILE\.wslconfig" -Force
-$fragments = "$env:LOCALAPPDATA\Microsoft\Windows Terminal\Fragments\dotfiles"
-New-Item -ItemType Directory -Force -Path $fragments | Out-Null
-Copy-Item -Path "$PSScriptRoot\terminal-fragment.json" -Destination "$fragments\dotfiles.json" -Force
-
-Step "WSL distro $distro"
-$env:WSL_UTF8 = '1'
-$installed = @(wsl.exe --list --quiet 2>$null | ForEach-Object { $_.Trim() })
-if ($installed -notcontains $distro) {
-    Write-Host "setup: create the Linux user r1ca18 when asked, then type exit to continue"
-    wsl.exe --install --distribution $distro
-    if ($LASTEXITCODE -ne 0) { throw "wsl --install failed; restart Windows and run setup.ps1 again" }
-}
-
-Step 'keep WSL running while signed in'
-# WSL stops an idle distro, which would take sshd and tailscaled down with it.
-$action = New-ScheduledTaskAction -Execute "$env:SystemRoot\System32\conhost.exe" `
-    -Argument "--headless $env:SystemRoot\System32\wsl.exe --distribution $distro --exec sleep infinity"
-$trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
-$settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries
-Register-ScheduledTask -TaskName 'WSL keep-alive' -Action $action -Trigger $trigger `
-    -Settings $settings -Force | Out-Null
-
-Step 'done; continue inside WSL with docs/guides/windows.md'
+Step 'done'
