@@ -84,6 +84,34 @@
     swiftui-agent-skill.url = "github:twostraws/SwiftUI-Agent-Skill";
     swiftui-agent-skill.flake = false;
 
+    # Cloudflare security audit skill (6-phase validation workflow)
+    cloudflare-security-audit.url = "github:cloudflare/security-audit-skill";
+    cloudflare-security-audit.flake = false;
+
+    # yomiyasu (MIT): refine AI-generated Japanese text
+    yomiyasu-skill.url = "github:nanaism/yomiyasu";
+    yomiyasu-skill.flake = false;
+
+    # ponytail: YAGNI and standard-library-first coding discipline
+    ponytail-skill.url = "github:DietrichGebert/ponytail";
+    ponytail-skill.flake = false;
+
+    # stageshow (MIT): polished React/CSS UI, cursor demos and bento grids
+    stageshow-skill.url = "github:benjitaylor/skills";
+    stageshow-skill.flake = false;
+
+    # Cursor pstack plugin skills (workflow, verification, TypeScript)
+    cursor-plugins.url = "github:cursor/plugins";
+    cursor-plugins.flake = false;
+
+    # Anthropic community plugins (eli5, quickdesign)
+    claude-plugins-community.url = "github:anthropics/claude-plugins-community";
+    claude-plugins-community.flake = false;
+
+    # goldie: automated App Store and Play Store screenshots and preview videos
+    goldie-skill.url = "github:kacperkapusciak/goldie";
+    goldie-skill.flake = false;
+
     # Codex plugin: ask local Claude Code from Codex
     claude-plugin-codex.url = "github:yanchuk/claude-plugin-codex";
     claude-plugin-codex.flake = false;
