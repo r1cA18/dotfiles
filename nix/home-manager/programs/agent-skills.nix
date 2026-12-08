@@ -124,6 +124,53 @@ in
         filter.nameRegex = "swiftui-pro";
       };
 
+      # Cloudflare security audit skill: skills/security-audit/SKILL.md.
+      cloudflare-security-audit = {
+        path = inputs.cloudflare-security-audit;
+        subdir = "skills";
+      };
+
+      # yomiyasu (MIT): skills/yomiyasu/SKILL.md.
+      yomiyasu = {
+        path = inputs.yomiyasu-skill;
+        subdir = "skills";
+      };
+
+      # ponytail: skills/ponytail*/SKILL.md.
+      ponytail = {
+        path = inputs.ponytail-skill;
+        subdir = "skills";
+      };
+
+      # stageshow (MIT): stageshow/SKILL.md at repository root.
+      stageshow = {
+        path = inputs.stageshow-skill;
+        filter.nameRegex = "stageshow";
+      };
+
+      # Cursor pstack plugin: selected workflow and verification skills (avoiding unslop collision).
+      pstack = {
+        path = inputs.cursor-plugins;
+        subdir = "pstack/skills";
+        filter.nameRegex = "^(poteto-mode|architect|blast-radius|interrogate|sharpen|show-me-your-work|statechart|tdd|technical-writing|typescript-best-practices|create-verification-skill)$";
+      };
+
+      # Anthropic community plugins: eli5 and quickdesign.
+      eli5 = {
+        path = inputs.claude-plugins-community;
+        subdir = "eli5/skills";
+      };
+      quickdesign = {
+        path = inputs.claude-plugins-community;
+        subdir = "quickdesign/skills";
+      };
+
+      # goldie: skills/goldie/SKILL.md.
+      goldie = {
+        path = inputs.goldie-skill;
+        subdir = "skills";
+      };
+
     };
 
     skills = {

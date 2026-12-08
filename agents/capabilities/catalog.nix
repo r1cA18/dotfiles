@@ -108,6 +108,9 @@ let
       detect = swift;
     };
     codex-app-screenshots = catalog [ "swift" "design" ] "App Store mockups through the ChatGPT web UI" { };
+    goldie = catalog [ "swift" "design" ] "Automate App Store and Play Store screenshots and preview videos" {
+      detect = swift;
+    };
     swiftui-pro = catalog [ "swift" ] "SwiftUI review and modern API guidance (twostraws)" { detect = swift; };
 
     # Frontend and design.
@@ -132,6 +135,24 @@ let
     brandkit = catalog [ "design" "media" ] "Brand identity image generation" { };
     imagegen-frontend-web = catalog [ "design" "media" ] "Reference images for web UI" { };
     imagegen-frontend-mobile = catalog [ "design" "media" ] "Reference images for mobile UI" { };
+    stageshow = catalog [ "web" "design" "motion" ] "Polished React/CSS product UI, cursor demos and bento grids" {
+      detect = web;
+    };
+    quickdesign = catalog [ "web" "design" ] "Quick UI design exploration and layout refinement" { detect = web; };
+    minimalist-skill = catalog [ "web" "design" ] "Minimalist frontend design style (taste-skill)" { detect = web; };
+    brutalist-skill = catalog [ "web" "design" ] "Brutalist frontend design style (taste-skill)" { detect = web; };
+    soft-skill = catalog [ "web" "design" ] "Soft and tactile frontend design style (taste-skill)" { detect = web; };
+    redesign-skill = catalog [ "web" "design" ] "Redesign existing frontend UI (taste-skill)" { detect = web; };
+    stitch-skill = catalog [ "web" "design" ] "Stitch-style frontend design workflow (taste-skill)" { detect = web; };
+    gpt-tasteskill = catalog [ "web" "design" ] "Taste-skill frontend variant tuned for GPT/Codex" { detect = web; };
+    canvas-design = catalog [ "design" "media" ] "Create visual art and poster designs on canvas" { };
+    algorithmic-art = catalog [ "design" "media" ] "Generative and algorithmic art in p5.js" { };
+    brand-guidelines = catalog [ "design" ] "Apply consistent brand colors and typography" { };
+    theme-factory = catalog [ "design" ] "Generate and apply visual themes for artifacts" { };
+    web-artifacts-builder = catalog [ "web" "design" ] "Build multi-component React and Tailwind web artifacts" {
+      detect = web;
+    };
+    webapp-testing = catalog [ "web" "testing" ] "Test local web applications with Playwright" { detect = web; };
 
     # GSAP (greensock/gsap-skills), suggested where package.json has gsap.
     gsap-core = catalog [ "web" "motion" ] "GSAP core API: tweens, easing, stagger, matchMedia" {
@@ -226,6 +247,28 @@ let
     };
 
     # Process and maintenance.
+    security-audit = catalog [ "security" ] "Six-phase security audit with independent validation (Cloudflare)" { };
+    yomiyasu = baseline [ "docs" "writing" ] "Refine AI-generated Japanese into natural prose without changing meaning" { };
+    eli5 = baseline [ "docs" "explain" ] "Explain complex topics with a single-page visual HTML diagram" { };
+    doc-coauthoring = catalog [ "docs" "writing" ] "Structured co-authoring workflow for specs and docs" { };
+    discernment-nudge = catalog [ "workflow" "review" ] "Prompt critical discernment before accepting assumptions" { };
+    ponytail = baseline [ "workflow" ] "YAGNI and standard-library-first coding discipline" { };
+    ponytail-audit = catalog [ "workflow" "review" ] "Audit codebase for over-engineering and unnecessary abstractions" { };
+    ponytail-debt = catalog [ "workflow" "review" ] "Identify and prioritize technical debt removal" { };
+    ponytail-gain = catalog [ "workflow" "review" ] "Estimate complexity reduction gains from simplification" { };
+    ponytail-help = catalog [ "workflow" ] "Guidance on using ponytail simplification workflows" { };
+    ponytail-review = catalog [ "workflow" "review" ] "Review diffs for over-engineering and YAGNI compliance" { };
+    poteto-mode = catalog [ "workflow" ] "Structured engineering mode: read deep, verify, then ship (pstack)" { };
+    architect = catalog [ "workflow" ] "Explore architectural trade-offs before implementation (pstack)" { };
+    blast-radius = baseline [ "workflow" "review" ] "Map callers and downstream impact before editing (pstack)" { };
+    interrogate = catalog [ "workflow" ] "Question assumptions and clarify requirements before coding (pstack)" { };
+    sharpen = catalog [ "workflow" ] "Tighten vague plans and specs into concrete steps (pstack)" { };
+    show-me-your-work = baseline [ "workflow" "review" ] "Require observed evidence and verification output (pstack)" { };
+    statechart = catalog [ "workflow" ] "Model complex UI or state flows as statecharts (pstack)" { };
+    tdd = catalog [ "testing" "workflow" ] "Test-driven development loop (pstack)" { };
+    technical-writing = catalog [ "docs" "writing" ] "Clear, concise technical documentation (pstack)" { };
+    typescript-best-practices = catalog [ "web" "workflow" ] "TypeScript type safety and patterns (pstack)" { detect = web; };
+    create-verification-skill = catalog [ "testing" "meta" ] "Build project-specific verification skills (pstack)" { };
     property-based-testing = catalog [ "testing" ] "Property-based tests (Trail of Bits)" {
       detect.contains = {
         "Cargo.toml" = [ "proptest" ];
