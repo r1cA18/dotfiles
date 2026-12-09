@@ -298,7 +298,9 @@ let
     weekly-review = catalog [ "secretary" ] "Read-only review of the week from notes, Times and tasks" {
       detect.files = [ "11_Times" ];
     };
-    r1-life = catalog [ "secretary" ] "How to use the r1-life connectors safely (calendar now; mail and more later)" { };
+    r1-life = catalog [
+      "secretary"
+    ] "How to use r1-life MCP connectors safely (Google Calendar read/write, Gmail, Drive, Contacts, Weather and iPhone Health/Reminders/Location)" { };
 
     # The owner's design system lives in a private checkout. The entry links
     # to it in place, so nothing is copied here and evaluation never reads
@@ -367,7 +369,7 @@ let
         "personal"
         "secretary"
       ];
-      description = "The owner's calendar through r1-life (policy-checked; Google tokens stay in r1-life)";
+      description = "Policy-checked r1-life MCP for Google Calendar (read/write), Gmail, Drive, Contacts, Weather and iPhone Health/Reminders/Location (tokens stay in r1-life)";
       source = "r1-life mcp-stdio (private repository checkout)";
       hosts = [ "linux" ];
       mcp.local = {

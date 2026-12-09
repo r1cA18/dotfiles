@@ -134,7 +134,7 @@ in
         # Enable in the vault on the secretary's home:
         # `r1hn capability enable bundle:secretary --project ~/vault`.
         bundles.secretary = {
-          description = "The assistant's Times triage, deadline allocation, weekly review and calendar";
+          description = "The assistant's Times triage, deadline allocation, weekly review and r1-life connectors";
           tags = [ "secretary" ];
           detect.files = [ "11_Times" ];
           members = [
@@ -142,7 +142,6 @@ in
             "deadline-allocation"
             "weekly-review"
             "knowledge-extract"
-            "codex-google-calendar"
             "r1-life"
             "r1-life-mcp"
           ];
