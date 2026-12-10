@@ -40,6 +40,15 @@
 - Keep records proportional to the task; small changes do not need a progress document and individual tool calls do not need logging
 - Respect the document's publication boundary; exclude credentials personal account data private paths and raw session transcripts from shared or public docs
 
+## GitHub Issue Workflow
+
+- Manage non-trivial engineering work through a GitHub Issue on the target repository rather than tracking multi-step plans only in local chat
+- Before filing a new issue check existing open issues with `gh issue list` to avoid duplicates; reuse and comment on an existing issue when one already covers the task
+- When starting from an existing issue read the issue body and all comments with `gh issue view <N> --comments` before planning or editing
+- In the issue body state the problem expected behavior and primary evidence (logs screenshots Times IDs or repro steps); leave implementation details flexible so the coding agent can inspect the codebase and decide
+- Post concise factual progress comments at meaningful milestones (design decisions review findings verification results and blockers) while keeping secrets private paths and personal data out of GitHub
+- Link the closing pull request with `Closes #<N>` (or `Closes <owner>/<repo>#<N>` across repositories) so merging the PR closes the issue automatically
+
 ## Code And Git
 
 - Do not use emoji in code comments commit messages or Markdown
