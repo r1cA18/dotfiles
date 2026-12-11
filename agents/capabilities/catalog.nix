@@ -301,6 +301,9 @@ let
     r1-life = catalog [
       "secretary"
     ] "How to use r1-life MCP connectors safely (Google Calendar read/write, Gmail, Drive, Contacts, Weather and iPhone Health/Reminders/Location)" { };
+    r1-chat = catalog [
+      "secretary"
+    ] "How to read and reply to bridged messages safely through the policy-checked r1-chat secretary MCP server (LINE, Discord, Slack, Signal, Instagram, Meta, X, Telegram, WhatsApp)" { };
 
     # The owner's design system lives in a private checkout. The entry links
     # to it in place, so nothing is copied here and evaluation never reads
@@ -393,6 +396,46 @@ let
           "mcp-stdio"
           "--token"
           "file:$HOME/.config/r1-life/mcp-token"
+        ];
+      };
+    };
+    # r1-chat secretary bridge holds a verified owner Matrix E2EE device on the
+    # Linux server (loopback port 8012); agents get only its policy-checked MCP
+    # bearer token. Its stdio proxy reads the token from the file --token names
+    # (never the value), locally on homelab or over ssh from other hosts.
+    r1-chat-mcp = {
+      kind = "mcp";
+      tier = "catalog";
+      tags = [
+        "personal"
+        "secretary"
+      ];
+      description = "Policy-checked r1-chat secretary MCP for reading and sending allowlisted bridged messages (LINE, Discord, Slack, Signal, Instagram, Meta, X, Telegram, WhatsApp)";
+      source = "r1-chat deploy/secretary mcp-stdio (private repository checkout)";
+      hosts = [ "linux" ];
+      mcp.local = {
+        command = lib.getExe pkgs.bun;
+        args = [
+          "run"
+          "${homeDir}/Develop/github.com/r1cA18/r1-chat/deploy/secretary/src/mcp-stdio.ts"
+          "--url"
+          "http://127.0.0.1:8012"
+          "--token"
+          "file:${homeDir}/Develop/github.com/r1cA18/r1-chat/deploy/data/secretary/secrets/api-token"
+        ];
+      };
+      mcp.remote = {
+        command = "/usr/bin/ssh";
+        args = [
+          "-T"
+          "homelab"
+          "$HOME/.nix-profile/bin/bun"
+          "run"
+          "$HOME/Develop/github.com/r1cA18/r1-chat/deploy/secretary/src/mcp-stdio.ts"
+          "--url"
+          "http://127.0.0.1:8012"
+          "--token"
+          "file:$HOME/Develop/github.com/r1cA18/r1-chat/deploy/data/secretary/secrets/api-token"
         ];
       };
     };
