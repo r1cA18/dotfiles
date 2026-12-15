@@ -15,6 +15,11 @@ let
   };
   installCodex = ''
     ${pkgs.coreutils}/bin/install -d "$HOME/.codex" "$HOME/.local/bin"
+    for link in "$HOME/.local/bin/codex" "$HOME/.local/bin/codex-code-mode-host"; do
+      if [ -L "$link" ] && [ ! -e "$link" ]; then
+        ${pkgs.coreutils}/bin/rm -f "$link"
+      fi
+    done
     ${pkgs.curl}/bin/curl -fsSL https://chatgpt.com/codex/install.sh \
       | PATH="$HOME/.local/bin:${
         lib.makeBinPath (
