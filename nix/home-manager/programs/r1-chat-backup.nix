@@ -4,22 +4,52 @@
   pkgs,
   ...
 }:
-# Pull the encrypted r1-chat server backups onto this Mac.
-# The server writes age-encrypted backups (deploy/bin/backup in the r1-chat repo); the
-# private key lives only here, in ~/.config/r1-chat/backup-key. Host and paths are not
-# in this public repo: they come from ~/.config/r1-chat/backup-pull.env, for example
-#   R1CHAT_BACKUP_HOST=<ssh host alias>
-#   R1CHAT_BACKUP_DEPLOY=<path of the deploy directory on that host>
-#   R1CHAT_BACKUP_DEST=$HOME/Backups/r1-chat   (optional)
-#   R1CHAT_BACKUP_KEEP_LOCAL=30                (optional)
-# Run `r1-chat-backup-pull` by hand, or let the LaunchAgent run it daily.
+# Encrypted r1-chat backups across homelab (Linux) and macOS:
+# - homelab (Linux): runs `r1-chat-backup` daily via systemd user timer using
+#   on-disk staging (avoiding /dev/shm tmpfs quota overflow) and keeps 30 days
+#   of age-encrypted backups on homelab. Configuration lives in
+#   ~/.config/r1-chat/backup.env:
+#     R1CHAT_BACKUP_DEPLOY=<path of the deploy directory on homelab>
+#     R1CHAT_BACKUP_KEEP=30                                        (optional)
+#     R1CHAT_BACKUP_RECIPIENT=$HOME/.config/r1-chat/backup-recipient (optional)
+#     R1CHAT_BACKUP_TMPDIR=<on-disk staging parent>                (optional)
+# - macOS (Darwin): runs `r1-chat-backup-pull` daily via LaunchAgent to pull
+#   only a small local verification window (default 3 backups) onto the Mac and
+#   verify decryption with the Mac-only private key in ~/.config/r1-chat/backup-key.
+#   Configuration lives in ~/.config/r1-chat/backup-pull.env:
+#     R1CHAT_BACKUP_HOST=<ssh host alias>
+#     R1CHAT_BACKUP_DEPLOY=<path of the deploy directory on that host>
+#     R1CHAT_BACKUP_DEST=$HOME/Backups/r1-chat                     (optional)
+#     R1CHAT_BACKUP_KEEP_LOCAL=3                                   (optional)
+#     R1CHAT_BACKUP_KEEP_REMOTE=30                                 (optional)
+#     R1CHAT_BACKUP_TRIGGER_REMOTE=auto                            (optional)
+#     R1CHAT_BACKUP_SSH_KEY=$HOME/.config/r1-chat/backup-ssh-key   (optional)
+#   Provision a dedicated passphrase-less SSH key at ~/.config/r1-chat/backup-ssh-key
+#   (and authorize it on homelab) so unattended 04:30 runs bypass a locked desktop
+#   SSH agent via IdentityAgent=none and IdentitiesOnly=yes.
 let
-  serviceName = "r1-chat-backup-pull";
-  launchdLabel = "com.r1ca18.${serviceName}";
-  stateDir = "${config.home.homeDirectory}/.local/state/${serviceName}";
+  inherit (pkgs.stdenv.hostPlatform) isDarwin isLinux;
+  pullServiceName = "r1-chat-backup-pull";
+  backupServiceName = "r1-chat-backup";
+  launchdLabel = "com.r1ca18.${pullServiceName}";
+  stateDir = "${config.home.homeDirectory}/.local/state/${pullServiceName}";
+
+  backup = pkgs.writeShellApplication {
+    name = backupServiceName;
+    runtimeInputs = [
+      pkgs.age
+      pkgs.coreutils
+      pkgs.findutils
+      pkgs.gnugrep
+      pkgs.gnutar
+      pkgs.gzip
+      pkgs.util-linux
+    ];
+    text = builtins.readFile ./r1-chat-backup.sh;
+  };
 
   pull = pkgs.writeShellApplication {
-    name = serviceName;
+    name = pullServiceName;
     runtimeInputs = [
       pkgs.age
       pkgs.coreutils
@@ -27,72 +57,57 @@ let
       pkgs.gnutar
       pkgs.rsync
     ];
-    text = ''
-      env_file="$HOME/.config/r1-chat/backup-pull.env"
-      key="$HOME/.config/r1-chat/backup-key"
-      if [ ! -f "$env_file" ]; then
-        echo "r1-chat-backup-pull: $env_file is missing; nothing to do" >&2
-        exit 0
-      fi
-      # shellcheck disable=SC1090
-      . "$env_file"
-      host=''${R1CHAT_BACKUP_HOST:?set R1CHAT_BACKUP_HOST in $env_file}
-      deploy=''${R1CHAT_BACKUP_DEPLOY:?set R1CHAT_BACKUP_DEPLOY in $env_file}
-      dest=''${R1CHAT_BACKUP_DEST:-$HOME/Backups/r1-chat}
-      keep=''${R1CHAT_BACKUP_KEEP_LOCAL:-30}
-      if [ ! -f "$key" ]; then
-        echo "r1-chat-backup-pull: no private key at $key" >&2
-        exit 1
-      fi
-
-      umask 077
-      install -d -m 700 "$dest"
-
-      # A new backup on the server, then every encrypted backup it keeps. ssh is the
-      # system one (macOS ssh config options and the SSH agent).
-      # shellcheck disable=SC2029 # the path is meant to expand on this side
-      ssh -o BatchMode=yes "$host" "cd '$deploy' && bin/backup" >/dev/null
-      rsync -a --chmod=F600 "$host:$deploy/backups/" "$dest/" --include='*.tar.age' --exclude='*'
-
-      # The newest one must decrypt and list as a tar archive.
-      newest=$(find "$dest" -maxdepth 1 -name '*.tar.age' | sort | tail -n 1)
-      if [ -z "$newest" ]; then
-        echo "r1-chat-backup-pull: no backup in $dest" >&2
-        exit 1
-      fi
-      entries=$(age -d -i "$key" "$newest" | tar -tf - | wc -l)
-      echo "r1-chat-backup-pull: $newest decrypts ($entries entries)"
-
-      mapfile -t old < <(find "$dest" -maxdepth 1 -name '*.tar.age' | sort | head -n "-$keep")
-      for file in "''${old[@]}"; do
-        rm -f "$file"
-      done
-    '';
+    text = builtins.readFile ./r1-chat-backup-pull.sh;
   };
 in
-# Imported from profiles/darwin.nix only.
-{
-  home.packages = [ pull ];
+lib.mkMerge [
+  (lib.mkIf isLinux {
+    home.packages = [ backup ];
 
-  home.activation.prepareR1ChatBackupPullState = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
-    ${pkgs.coreutils}/bin/install -d -m 700 "${stateDir}"
-  '';
-
-  launchd.agents.${serviceName} = {
-    enable = true;
-    config = {
-      Label = launchdLabel;
-      ProgramArguments = [ (lib.getExe pull) ];
-      ProcessType = "Background";
-      RunAtLoad = false;
-      StartCalendarInterval = [
-        {
-          Hour = 4;
-          Minute = 30;
-        }
-      ];
-      StandardErrorPath = "${stateDir}/service.log";
-      StandardOutPath = "${stateDir}/service.log";
+    systemd.user = {
+      services.${backupServiceName} = {
+        Unit.Description = "Create encrypted r1-chat backup and retain 30 days on homelab";
+        Service = {
+          Type = "oneshot";
+          ExecStart = lib.getExe backup;
+          Nice = 10;
+          IOSchedulingClass = "idle";
+        };
+      };
+      timers.${backupServiceName} = {
+        Unit.Description = "Daily encrypted r1-chat backup on homelab";
+        Timer = {
+          OnCalendar = "*-*-* 04:00:00";
+          Persistent = true;
+        };
+        Install.WantedBy = [ "timers.target" ];
+      };
     };
-  };
-}
+  })
+
+  (lib.mkIf isDarwin {
+    home.packages = [ pull ];
+
+    home.activation.prepareR1ChatBackupPullState = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
+      ${pkgs.coreutils}/bin/install -d -m 700 "${stateDir}"
+    '';
+
+    launchd.agents.${pullServiceName} = {
+      enable = true;
+      config = {
+        Label = launchdLabel;
+        ProgramArguments = [ (lib.getExe pull) ];
+        ProcessType = "Background";
+        RunAtLoad = false;
+        StartCalendarInterval = [
+          {
+            Hour = 4;
+            Minute = 30;
+          }
+        ];
+        StandardErrorPath = "${stateDir}/service.log";
+        StandardOutPath = "${stateDir}/service.log";
+      };
+    };
+  })
+]

@@ -50,6 +50,7 @@ in
     ./olympus-legacy.nix
     ../programs/vault-commit.nix
     ../programs/r1-discord.nix
+    ../programs/r1-chat-backup.nix
   ];
 
   dotfiles = {

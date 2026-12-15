@@ -23,19 +23,53 @@ LOG = logging.getLogger("developer-cleanup")
 GIB = 1024 ** 3
 RETENTION = 7 * 86400
 PRESSURE_RETENTION = 3 * 86400
+SEVERE_PRESSURE_RETENTION = 86400
+SEVERE_WORKTREE_RETENTION = 6 * 3600
 LOW_FREE = 100 * GIB
+SEVERE_LOW_FREE = 50 * GIB
 TARGET_FREE = 150 * GIB
 REPO_RETENTION = 30 * 86400
 # Dependency and framework output is reinstalled in minutes, so it waits longer than Rust output.
 BUILD_RETENTION = 14 * 86400
 PRESSURE_BUILD_RETENTION = 7 * 86400
+SEVERE_BUILD_RETENTION = 3 * 86400
 DERIVED_RETENTION = 14 * 86400
+DEVICE_LAB_RETENTION = 14 * 86400
+PRESSURE_DEVICE_LAB_RETENTION = 7 * 86400
+DEVICE_LAB_KEEP = 5
+DIRENV_GCROOT_RETENTION = 30 * 86400
+NH_TEMP_ROOT_RETENTION = 86400
+GCROOTS_AUTO_DIR = Path("/nix/var/nix/gcroots/auto")
+DOCKER_CONTAINER_RETENTION = 7 * 86400
+DOCKER_VOLUME_RETENTION = 7 * 86400
+DOCKER_BUILDKIT_MAX_SPACE = "10GiB"
 # A project (or any parent directory) holding this file is never cleaned.
 KEEP_MARKER = ".developer-cleanup-keep"
 # Edits to these files count as project activity for dependency output.
 MANIFESTS = ("package.json", "pnpm-lock.yaml", "bun.lock", "bun.lockb", "package-lock.json",
              "yarn.lock", "pyproject.toml", "uv.lock", "requirements.txt", "next.config.js",
-             "next.config.mjs", "next.config.ts")
+             "next.config.mjs", "next.config.ts", "Package.swift", "Package.resolved",
+             "project.yml", "Podfile", "Podfile.lock", "build.gradle", "build.gradle.kts",
+             "settings.gradle", "settings.gradle.kts", "gradle.properties")
+GRADLE_MANIFESTS = ("build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts")
+XCODE_BUILD_MARKERS = ("Build", "Intermediates.noindex", "ModuleCache.noindex", "Index.noindex", "SourcePackages")
+DEVICE_LAB_BUILD_MARKERS = ("Build", "Intermediates.noindex", "Products", "ModuleCache.noindex", "Index.noindex",
+                            "CACHEDIR.TAG", ".rustc_info.json", "outputs", "intermediates", "generated")
+NIX_DIRENV_MANIFESTS = ("flake.nix", "flake.lock", "shell.nix", "default.nix", ".envrc")
+DOCKER_CACHE_VOLUME = re.compile(
+    r"(?:^|[-_])("
+    r"(?:cargo|rust)[-_]target|"
+    r"cargo(?:[-_](?:cache|registry|git|home))?|"
+    r"rustup|sccache|"
+    r"(?:build|buildkit|pip|uv|npm|pnpm|yarn|bun|gradle|go|bazel|nx|turbo|zig)[-_]?cache|"
+    r"buildkit|ccache|gomodcache|"
+    r"pnpm[-_]store|venv|node[-_]modules|gradle"
+    r")$",
+    re.IGNORECASE,
+)
+DOCKER_EPHEMERAL_TOKENS = {"ephemeral", "tmp", "temp", "smoke", "playwright", "fixture", "e2e"}
+DOCKER_DB_TOKENS = {"db", "postgres", "postgresql", "pg", "pgdata", "mysql", "mariadb", "mongo", "mongodb", "redis", "sqlite"}
+NH_TEMP_DIR = re.compile(r"^nh-(?:darwin|home|os)")
 FINISHED_RETENTION = 86400
 PRUNE = {".git", "node_modules", ".venv", ".direnv", "target", ".build",
          "DerivedData", "Pods", ".next", "__pycache__", ".local", ".device-lab", ".stversions"}
@@ -329,9 +363,12 @@ def artifacts(roots, include_repos=False):
                         yield "rust", path
                 except OSError as error:
                     LOG.warning("SCAN %s", error)
-            yield from build_outputs(parent, dirs)
+            outputs = list(build_outputs(parent, dirs))
+            yield from outputs
+            recognized_names = {entry.name for _, entry in outputs}
             dirs[:] = [name for name in dirs
-                       if name not in PRUNE and not (parent / name).is_symlink()
+                       if name not in PRUNE and name not in recognized_names
+                       and not (parent / name).is_symlink()
                        and not protected(parent / name)]
 
 
@@ -339,12 +376,32 @@ def build_outputs(parent, dirs):
     """Dependency and framework output next to the manifest that recreates it."""
     package = parent / "package.json"
     has_package = package.is_file() and not package.is_symlink()
+    swift_pkg = parent / "Package.swift"
+    has_swift = swift_pkg.is_file() and not swift_pkg.is_symlink()
+    has_gradle = any((parent / name).is_file() and not (parent / name).is_symlink()
+                     for name in GRADLE_MANIFESTS)
+    has_xcode_manifest = (has_swift
+                          or any(name.endswith((".xcodeproj", ".xcworkspace"))
+                                 and not (parent / name).is_symlink() for name in dirs)
+                          or ((parent / "project.yml").is_file()
+                              and not (parent / "project.yml").is_symlink()))
+    has_xcode_markers = ("build" in dirs
+                         and not (parent / "build").is_symlink()
+                         and any((parent / "build" / marker).exists()
+                                 and not (parent / "build" / marker).is_symlink()
+                                 for marker in XCODE_BUILD_MARKERS))
     for name, kind, recognized in (("node_modules", "node", has_package),
                                    (".next", "next", has_package),
-                                   (".venv", "venv", (parent / ".venv/pyvenv.cfg").is_file())):
+                                   (".venv", "venv", (parent / ".venv/pyvenv.cfg").is_file()),
+                                   (".build", "swift", has_swift)):
         path = parent / name
         if name in dirs and recognized and not path.is_symlink():
             yield kind, path
+    if "build" in dirs and not (parent / "build").is_symlink():
+        if has_gradle:
+            yield "gradle", parent / "build"
+        elif has_xcode_manifest and has_xcode_markers:
+            yield "xcode", parent / "build"
 
 
 def shallow_old(paths, cutoff):
@@ -358,16 +415,22 @@ def shallow_old(paths, cutoff):
     return True
 
 
-def idle_project(project, path, cutoff):
+def idle_project(project, path, cutoff, deep_children=False):
     """Recent installs, manifest edits, commits or checkouts in the worktree keep the output.
     The Git index is not used: any `git status` from scanners or prompts rewrites it."""
     activity = [project / name for name in MANIFESTS]
+    for entry in project.iterdir():
+        if entry.name.endswith(".xcodeproj") and entry.is_dir() and not entry.is_symlink():
+            activity.append(entry / "project.pbxproj")
     result = git(project, "rev-parse", "--path-format=absolute", "--git-path", "logs/HEAD")
     if result.returncode:
         raise RuntimeError("Cannot verify repository activity")
     activity.append(Path(result.stdout.strip()))
     present = [entry for entry in activity if entry.exists() or entry.is_symlink()]
-    return shallow_old([path], cutoff) and all(entry.lstat().st_mtime < cutoff for entry in present)
+    targets = [path]
+    if deep_children and path.is_dir() and not path.is_symlink():
+        targets.extend(child for child in path.iterdir() if child.is_dir() and not child.is_symlink())
+    return shallow_old(targets, cutoff) and all(entry.lstat().st_mtime < cutoff for entry in present)
 
 
 def remove_detached(path, holding_parent, stats, still_safe):
@@ -401,7 +464,7 @@ def clean_build_output(kind, path, apply, cutoff, stats):
     if tracked(path):
         skip(stats, "git_tracked_or_unknown")
         return
-    if not idle_project(project, path, cutoff):
+    if not idle_project(project, path, cutoff, deep_children=kind in {"swift", "xcode", "gradle"}):
         skip(stats, "recent_project")
         return
     if Usage.read().busy(project):
@@ -412,6 +475,413 @@ def clean_build_output(kind, path, apply, cutoff, stats):
     LOG.info("CANDIDATE %s %s", kind, path)
     if apply:
         remove_detached(path, project, stats, lambda: not Usage.read().busy(project))
+
+
+def device_lab_roots(roots, max_depth=5):
+    """Find .device-lab directories even inside protected workspaces while leaving source untouched."""
+    skip_dirs = PRUNE - {".device-lab"}
+    for root in roots:
+        if not root.is_dir() or root.is_symlink():
+            continue
+        base_depth = len(root.parts)
+        def fail(error):
+            LOG.warning("SCAN %s", error)
+        for current, dirs, _ in os.walk(root, followlinks=False, onerror=fail):
+            parent = Path(current)
+            if parent == root / "developer-cleanup":
+                dirs[:] = []
+                continue
+            if ".device-lab" in dirs:
+                lab = parent / ".device-lab"
+                if lab.is_dir() and not lab.is_symlink():
+                    yield lab
+            if len(parent.parts) - base_depth >= max_depth:
+                dirs[:] = []
+                continue
+            dirs[:] = [name for name in dirs
+                       if name != ".device-lab" and name not in skip_dirs
+                       and not (parent / name).is_symlink()]
+
+
+def is_device_lab_build_dir(path):
+    """Identify disposable QA build artifacts inside .device-lab runs, never logs or evidence."""
+    if path.is_symlink() or not path.is_dir() or path.name.startswith(".developer-cleanup-"):
+        return False
+    if (path / ".git").exists():
+        return False
+    if path.name == "DerivedData" or path.name.endswith((".xcresult", ".xcarchive")):
+        return True
+    build_sub = path / "Build"
+    if build_sub.is_dir() and not build_sub.is_symlink():
+        if any((build_sub / sub).is_dir() and not (build_sub / sub).is_symlink()
+               for sub in ("Intermediates.noindex", "Products")):
+            return True
+    if any((path / marker).is_dir() and not (path / marker).is_symlink()
+           for marker in ("ModuleCache.noindex", "Index.noindex")):
+        return True
+    if path.name in {"build", ".build", "target"}:
+        return any((path / marker).exists() and not (path / marker).is_symlink()
+                   for marker in DEVICE_LAB_BUILD_MARKERS)
+    return False
+
+
+def device_lab_build_artifacts(run_dir, max_depth=3):
+    """Yield disposable QA build artifact directories inside a single .device-lab run."""
+    base_depth = len(run_dir.parts)
+    for current, dirs, _ in os.walk(run_dir, followlinks=False):
+        parent = Path(current)
+        depth = len(parent.parts) - base_depth
+        matched = []
+        next_dirs = []
+        for name in sorted(dirs):
+            child = parent / name
+            if child.is_symlink() or name.startswith(".developer-cleanup-") or name == ".git":
+                continue
+            if (child / ".git").exists():
+                continue
+            if is_device_lab_build_dir(child):
+                matched.append(child)
+            elif depth + 1 < max_depth:
+                next_dirs.append(name)
+        yield from matched
+        dirs[:] = next_dirs
+
+
+def run_latest_mtime(run_dir):
+    latest = run_dir.lstat().st_mtime
+    for child in run_dir.iterdir():
+        try:
+            latest = max(latest, child.lstat().st_mtime)
+        except OSError:
+            pass
+    return latest
+
+
+def clean_device_lab(lab_dir, apply, cutoff, stats, keep_recent=DEVICE_LAB_KEEP):
+    """Rotate aged disposable QA build artifacts inside .device-lab/* while keeping reports and recent runs."""
+    if not lab_dir.is_dir() or lab_dir.is_symlink() or kept(lab_dir):
+        skip(stats, "protected_or_kept")
+        return
+    in_git = git(lab_dir.parent, "rev-parse", "--git-dir").returncode == 0
+    runs = []
+    for entry in sorted(lab_dir.iterdir()):
+        if entry.is_symlink() or not entry.is_dir() or entry.name.startswith(".developer-cleanup-"):
+            continue
+        run_artifacts = list(device_lab_build_artifacts(entry))
+        if run_artifacts:
+            runs.append((run_latest_mtime(entry), entry, run_artifacts))
+    runs.sort(key=lambda item: item[0], reverse=True)
+    candidates = runs[keep_recent:]
+    if not candidates:
+        return
+    usage = Usage.read()
+    for mtime, run_dir, run_artifacts in candidates:
+        if mtime >= cutoff:
+            skip(stats, "recent_device_lab")
+            continue
+        if kept(run_dir):
+            skip(stats, "protected_or_kept")
+            continue
+        if in_git and tracked(run_dir):
+            skip(stats, "git_tracked_or_unknown")
+            continue
+        if usage.busy(run_dir):
+            skip(stats, "active_device_lab")
+            continue
+        for artifact in run_artifacts:
+            if artifact.is_symlink() or kept(artifact):
+                skip(stats, "protected_or_kept")
+                continue
+            if in_git and tracked(artifact):
+                skip(stats, "git_tracked_or_unknown")
+                continue
+            targets = [artifact, *(child for child in artifact.iterdir()
+                                   if child.is_dir() and not child.is_symlink())]
+            if not shallow_old(targets, cutoff):
+                skip(stats, "recent_device_lab")
+                continue
+            if usage.busy(artifact):
+                skip(stats, "active_device_lab")
+                continue
+            stats["candidates"] += 1
+            LOG.info("CANDIDATE device_lab %s", artifact)
+            if apply:
+                remove_detached(artifact, artifact.parent, stats,
+                                lambda target=artifact: not Usage.read().busy(target))
+
+
+def direnv_idle(project, direnv_dir, cutoff):
+    """True when a .direnv directory and its project manifests/HEAD have been idle since cutoff."""
+    if not shallow_old([direnv_dir], cutoff):
+        return False
+    activity = [project / name for name in NIX_DIRENV_MANIFESTS]
+    head_log = git(project, "rev-parse", "--path-format=absolute", "--git-path", "logs/HEAD")
+    if head_log.returncode == 0:
+        activity.append(Path(head_log.stdout.strip()))
+    present = [entry for entry in activity if entry.exists() or entry.is_symlink()]
+    return all(entry.lstat().st_mtime < cutoff for entry in present)
+
+
+def is_temp_nh_root(target):
+    if target.name != "result" or not NH_TEMP_DIR.match(target.parent.name):
+        return False
+    raw = str(target)
+    if any(raw.startswith(prefix) for prefix in ("/var/folders/", "/private/var/folders/", "/tmp/", "/private/tmp/")):
+        return True
+    try:
+        return inside(target.parent, Path(tempfile.gettempdir()).resolve())
+    except OSError:
+        return False
+
+
+def valid_nix_gcroot_target(target, uid):
+    """Validate that a GC root target is a safe, user-owned symlink directly into /nix/store."""
+    if not target.is_absolute() or ".." in target.parts:
+        return None
+    if target.parent.is_symlink():
+        return None
+    try:
+        info = target.lstat()
+        if not target.is_symlink() or info.st_uid != uid:
+            return None
+        dest = os.readlink(target)
+    except OSError:
+        return None
+    if not dest.startswith("/nix/store/"):
+        return None
+    return info
+
+
+def clean_nix_gcroots(home, apply, stats, gcroots_dir=GCROOTS_AUTO_DIR, direnv_cutoff=None, nh_cutoff=None):
+    """Unlink stale user-owned .direnv (>30d idle) and leftover nh-darwin* temporary GC root targets."""
+    now = time.time()
+    direnv_cutoff = now - DIRENV_GCROOT_RETENTION if direnv_cutoff is None else direnv_cutoff
+    nh_cutoff = now - NH_TEMP_ROOT_RETENTION if nh_cutoff is None else nh_cutoff
+    result = {"direnv_removed": 0, "nh_removed": 0}
+    if not gcroots_dir.is_dir():
+        return result
+    uid = os.getuid()
+    usage = Usage.read()
+    seen = set()
+    nh_candidates = []
+    direnv_groups = {}
+    for entry in sorted(gcroots_dir.iterdir()):
+        if not entry.is_symlink():
+            continue
+        try:
+            target = Path(os.readlink(entry))
+        except OSError:
+            continue
+        if target in seen:
+            continue
+        seen.add(target)
+        info = valid_nix_gcroot_target(target, uid)
+        if info is None:
+            continue
+        if is_temp_nh_root(target):
+            nh_candidates.append((target, info))
+            continue
+        if ".direnv" in target.parts and inside(target, home):
+            idx = target.parts.index(".direnv")
+            direnv_dir = Path(*target.parts[:idx + 1])
+            if direnv_dir.is_symlink():
+                continue
+            # Ensure no intermediate path component inside .direnv is a symlink.
+            parent = target.parent
+            symlink_parent = False
+            while parent != direnv_dir and inside(parent, direnv_dir):
+                if parent.is_symlink():
+                    symlink_parent = True
+                    break
+                parent = parent.parent
+            if symlink_parent:
+                continue
+            direnv_groups.setdefault(direnv_dir, []).append((target, info))
+
+    for target, info in nh_candidates:
+        if info.st_mtime >= nh_cutoff:
+            skip(stats, "recent_nix_gcroot")
+            continue
+        if usage.running("nh") or usage.busy(target.parent):
+            skip(stats, "active_nix_gcroot")
+            continue
+        stats["candidates"] += 1
+        LOG.info("CANDIDATE nix_nh_gcroot %s", target)
+        if apply:
+            target.unlink()
+            try:
+                if target.parent.is_dir() and not any(target.parent.iterdir()):
+                    target.parent.rmdir()
+            except OSError:
+                pass
+            stats["cleaned"] += 1
+            result["nh_removed"] += 1
+
+    # Evaluate each .direnv directory once before unlinking so the first unlink
+    # does not update direnv_dir mtime and hide sibling GC roots.
+    for direnv_dir, items in sorted(direnv_groups.items()):
+        project = direnv_dir.parent
+        if protected(direnv_dir) or kept(project) or protected_project(project):
+            skip(stats, "protected_or_kept")
+            continue
+        if usage.running("direnv") or usage.busy(project):
+            skip(stats, "active_nix_gcroot")
+            continue
+        if (any(info.st_mtime >= direnv_cutoff for _, info in items)
+                or not direnv_idle(project, direnv_dir, direnv_cutoff)):
+            skip(stats, "recent_nix_gcroot")
+            continue
+        for target, _ in items:
+            stats["candidates"] += 1
+            LOG.info("CANDIDATE nix_direnv_gcroot %s", target)
+            if apply:
+                target.unlink()
+                stats["cleaned"] += 1
+                result["direnv_removed"] += 1
+    stats["nix_gcroots"] = result
+    return result
+
+
+def parse_docker_time(value):
+    if not value or not isinstance(value, str) or value.startswith("0001-01-01"):
+        return None
+    normalized = re.sub(r"\.(\d{6})\d+", r".\1", value.strip())
+    if normalized.endswith("Z"):
+        normalized = normalized[:-1] + "+00:00"
+    try:
+        return datetime.fromisoformat(normalized).timestamp()
+    except ValueError:
+        return None
+
+
+def docker_protected(name, labels=None):
+    labels = labels or {}
+    if str(labels.get("developer-cleanup.keep", "")).lower() in {"1", "true", "yes"}:
+        return True
+    values = [name or "", *labels.keys(), *labels.values()]
+    return any("mobileandon" in re.sub(r"[^a-z0-9]", "", str(value).lower()) for value in values)
+
+
+def disposable_docker_volume(name, labels=None):
+    """Allowlist explicit build-cache and ephemeral DB volumes; preserve persistent data volumes."""
+    labels = labels or {}
+    candidates = [name or ""]
+    compose_volume = labels.get("com.docker.compose.volume")
+    if compose_volume:
+        candidates.append(str(compose_volume))
+    if any(DOCKER_CACHE_VOLUME.search(candidate) for candidate in candidates):
+        return True
+    combined = " ".join(filter(None, candidates))
+    tokens = set(re.findall(r"[a-z0-9]+", combined.lower()))
+    return bool(tokens & DOCKER_EPHEMERAL_TOKENS) and bool(tokens & DOCKER_DB_TOKENS)
+
+
+def clean_docker(home, apply, container_cutoff, volume_cutoff, stats, attempt, state=None):
+    """Reclaim aged stopped containers, cap BuildKit cache, and prune disposable unreferenced volumes."""
+    socket = home / ".orbstack/run/docker.sock"
+    if not socket.exists():
+        LOG.info("SKIP Docker: local OrbStack socket unavailable")
+        return
+    docker_stats = {"containers_removed": 0, "volumes_removed": 0, "volumes_preserved": 0}
+    # Isolate the selected buildx builder as well as Docker's context.
+    with tempfile.TemporaryDirectory(prefix="developer-cleanup-docker-") as docker_config:
+        docker = ["docker", "--config", docker_config, "--host", f"unix://{socket}"]
+
+        ids_out = attempt(lambda: run(docker + ["container", "ls", "--all", "--filter", "status=exited",
+                                                "--filter", "status=dead", "--format", "{{.ID}}"]))
+        container_ids = [line.strip() for line in (ids_out or "").splitlines() if line.strip()]
+        stale_containers = []
+        if container_ids:
+            inspect_out = attempt(lambda: run(docker + ["container", "inspect", "--format", "{{json .}}",
+                                                        *container_ids]))
+            for line in (inspect_out or "").splitlines():
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    info = json.loads(line)
+                except ValueError:
+                    continue
+                cstate = info.get("State") or {}
+                if (cstate.get("Running") or cstate.get("Paused") or cstate.get("Restarting")
+                        or cstate.get("Status") not in {"exited", "dead"}):
+                    continue
+                name = str(info.get("Name") or "").lstrip("/")
+                labels = (info.get("Config") or {}).get("Labels") or {}
+                if docker_protected(name, labels):
+                    continue
+                finished = parse_docker_time(cstate.get("FinishedAt")) or parse_docker_time(info.get("Created"))
+                if finished is None or finished >= container_cutoff:
+                    continue
+                cid = info.get("Id")
+                if cid:
+                    stale_containers.append(cid)
+        if stale_containers:
+            if apply:
+                if attempt(lambda: run(docker + ["container", "rm", *stale_containers])) is not None:
+                    docker_stats["containers_removed"] = len(stale_containers)
+            else:
+                LOG.info("PLAN remove %s stopped Docker containers", len(stale_containers))
+
+        if apply:
+            attempt(lambda: run(docker + ["builder", "prune", "--force", "--filter", "until=168h"]))
+            attempt(lambda: run(docker + ["builder", "prune", "--force",
+                                          "--max-used-space", DOCKER_BUILDKIT_MAX_SPACE]))
+            attempt(lambda: run(docker + ["image", "prune", "--force", "--filter", "until=720h"]))
+        else:
+            attempt(lambda: run(docker + ["system", "df"]))
+            LOG.info("PLAN prune BuildKit cache >7d and cap total BuildKit cache at %s; dangling images >30d",
+                     DOCKER_BUILDKIT_MAX_SPACE)
+
+        vols_out = attempt(lambda: run(docker + ["volume", "ls", "--filter", "dangling=true",
+                                                 "--format", "{{.Name}}"]))
+        if vols_out is not None:
+            record = state / "docker-volumes.json" if state is not None else None
+            seen_dangling = read_json(record) if record is not None else {}
+            now = time.time()
+            volume_names = [line.strip() for line in vols_out.splitlines() if line.strip()]
+            updated_dangling = {name: seen_dangling.get(name, now) for name in volume_names}
+            stale_volumes = []
+            if volume_names:
+                inspect_out = attempt(lambda: run(docker + ["volume", "inspect", "--format", "{{json .}}",
+                                                            *volume_names]))
+                for line in (inspect_out or "").splitlines():
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        info = json.loads(line)
+                    except ValueError:
+                        continue
+                    name = str(info.get("Name") or "")
+                    labels = info.get("Labels") or {}
+                    if not name:
+                        continue
+                    if docker_protected(name, labels) or not disposable_docker_volume(name, labels):
+                        docker_stats["volumes_preserved"] += 1
+                        continue
+                    created = parse_docker_time(info.get("CreatedAt"))
+                    first_dangling = updated_dangling.get(name, now)
+                    # Require both old creation time and continuous dangling observation across runs.
+                    if (record is None or first_dangling >= volume_cutoff
+                            or created is None or created >= volume_cutoff):
+                        continue
+                    stale_volumes.append(name)
+            if stale_volumes:
+                if apply:
+                    if attempt(lambda: run(docker + ["volume", "rm", *stale_volumes])) is not None:
+                        docker_stats["volumes_removed"] = len(stale_volumes)
+                        for name in stale_volumes:
+                            updated_dangling.pop(name, None)
+                else:
+                    LOG.info("PLAN remove %s unreferenced disposable Docker volumes: %s",
+                             len(stale_volumes), ", ".join(stale_volumes[:10]))
+            if record is not None:
+                attempt(lambda: write_json(record, updated_dangling))
+        if docker_stats["volumes_preserved"]:
+            LOG.info("PRESERVED %s unreferenced persistent/protected Docker volumes",
+                     docker_stats["volumes_preserved"])
+    stats["docker"] = docker_stats
 
 
 def derived_data(home):
@@ -704,13 +1174,26 @@ def finished_project(path, cache=None):
     return merged_pr(path, branch, head, cache)
 
 
-def project_cutoff(path, cutoff, stats, cache=None):
+def linked_worktree(path):
+    common = git(path, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    git_dir = git(path, "rev-parse", "--absolute-git-dir")
+    if common.returncode or git_dir.returncode:
+        return False
+    return common.stdout.strip() != git_dir.stdout.strip()
+
+
+def project_cutoff(path, cutoff, stats, cache=None, severe_pressure=False):
+    effective = cutoff
     finished = time.time() - FINISHED_RETENTION
-    if finished > cutoff and finished_project(path.parent, cache):
+    if finished > effective and finished_project(path.parent, cache):
         stats["finished_projects"] += 1
         LOG.info("FINISHED merged pull request: %s", path.parent)
-        return finished
-    return cutoff
+        effective = finished
+    if severe_pressure and linked_worktree(path.parent):
+        worktree_cutoff = time.time() - SEVERE_WORKTREE_RETENTION
+        if worktree_cutoff > effective:
+            effective = worktree_cutoff
+    return effective
 
 
 def skip(stats, reason):
@@ -1249,13 +1732,18 @@ def repository_report(paths, home, topology=None):
     return report
 
 
-def cleanup(home, apply, monitor=False, state=None, archive_repos=False, repo_retention_days=30):
+def cleanup(home, apply, monitor=False, state=None, archive_repos=False, repo_retention_days=30,
+            gcroots_dir=None):
     free_before = shutil.disk_usage(home).free
     pressure = free_before < LOW_FREE
-    retention = PRESSURE_RETENTION if pressure else RETENTION
+    severe_pressure = free_before < SEVERE_LOW_FREE
+    retention = SEVERE_PRESSURE_RETENTION if severe_pressure else (PRESSURE_RETENTION if pressure else RETENTION)
+    build_retention = (SEVERE_BUILD_RETENTION if severe_pressure
+                       else (PRESSURE_BUILD_RETENTION if pressure else BUILD_RETENTION))
     stats = {"mode": "monitor" if monitor else "daily", "apply": apply,
              "started_at": time.time(), "free_before": free_before,
-             "pressure": pressure, "retention_days": retention // 86400,
+             "pressure": pressure, "severe_pressure": severe_pressure,
+             "retention_days": retention // 86400,
              "candidates": 0, "cleaned": 0, "finished_projects": 0, "pruned_units": 0, "pruned_bytes": 0, "leftover_bytes": 0,
              "skipped": {}, "failures": 0}
     try:
@@ -1272,8 +1760,9 @@ def cleanup(home, apply, monitor=False, state=None, archive_repos=False, repo_re
         stats["free_after"] = free_before
         LOG.info("SKIP monitor: free space >=100GiB")
         return stats
-    cutoff = time.time() - retention
-    build_cutoff = time.time() - (PRESSURE_BUILD_RETENTION if pressure else BUILD_RETENTION)
+    now = time.time()
+    cutoff = now - retention
+    build_cutoff = now - build_retention
 
     def attempt(action):
         try:
@@ -1289,15 +1778,20 @@ def cleanup(home, apply, monitor=False, state=None, archive_repos=False, repo_re
 
     if not monitor:
         # User generations only: privileged store GC stays with nix-darwin's existing job.
-        command = ["nh", "clean", "user", "--keep", "5", "--keep-since", "30d",
+        command = ["nh", "clean", "user", "--keep", "5", "--keep-since", "14d",
                    "--no-gc", "--no-gcroots", "--no-direnv"]
         attempt(lambda: run(command + ([] if apply else ["--dry"])))
+        effective_gcroots = gcroots_dir if gcroots_dir is not None else (
+            GCROOTS_AUTO_DIR if home == Path.home() else None)
+        if effective_gcroots is not None:
+            attempt(lambda: clean_nix_gcroots(home, apply, stats, gcroots_dir=effective_gcroots))
 
     repos = []
+    roots = scan_roots(home)
     record = state / "units.json" if state is not None else None
     seen = read_json(record) if record is not None else {}
     observed, merged = {}, read_json(state / "merged.json") if state is not None else {}
-    for kind, path in artifacts(scan_roots(home), include_repos=not monitor):
+    for kind, path in artifacts(roots, include_repos=not monitor):
         if kind == "repo":
             # Clone reports cover the owner's checkouts, not copies in agent scratchpads.
             if inside(path, home):
@@ -1306,8 +1800,10 @@ def cleanup(home, apply, monitor=False, state=None, archive_repos=False, repo_re
         if kind != "rust":
             if pressure and apply and shutil.disk_usage(home).free >= TARGET_FREE:
                 skip(stats, "free_space_target_reached")
-            elif not monitor:
-                attempt(lambda: clean_build_output(kind, path, apply, build_cutoff, stats))
+            elif not monitor or severe_pressure:
+                item_cutoff = (max(build_cutoff, time.time() - SEVERE_WORKTREE_RETENTION)
+                               if severe_pressure and linked_worktree(path.parent) else build_cutoff)
+                attempt(lambda: clean_build_output(kind, path, apply, item_cutoff, stats))
             continue
         attempt(lambda: report_leftovers(path.parent, stats))
         if protected(path) or kept(path.parent) or attempt(lambda: protected_project(path.parent)) is not False:
@@ -1322,7 +1818,7 @@ def cleanup(home, apply, monitor=False, state=None, archive_repos=False, repo_re
         if pressure and apply and shutil.disk_usage(home).free >= TARGET_FREE:
             skip(stats, "free_space_target_reached")
             continue
-        unit_cutoff = attempt(lambda: project_cutoff(path, cutoff, stats, merged)) or cutoff
+        unit_cutoff = attempt(lambda: project_cutoff(path, cutoff, stats, merged, severe_pressure=severe_pressure)) or cutoff
         attempt(lambda: clean_artifact(kind, path, apply, unit_cutoff, stats, last_read(units)))
         if path.exists():
             # Variants inside a live target are cheap to rebuild, so they get the short retention.
@@ -1330,6 +1826,14 @@ def cleanup(home, apply, monitor=False, state=None, archive_repos=False, repo_re
     if record is not None:
         attempt(lambda: write_json(record, observed))
         attempt(lambda: write_json(state / "merged.json", merged))
+
+    if not monitor or severe_pressure:
+        lab_cutoff = time.time() - (PRESSURE_DEVICE_LAB_RETENTION if pressure else DEVICE_LAB_RETENTION)
+        for lab_dir in device_lab_roots(roots):
+            if pressure and apply and shutil.disk_usage(home).free >= TARGET_FREE:
+                skip(stats, "free_space_target_reached")
+                break
+            attempt(lambda d=lab_dir: clean_device_lab(d, apply, lab_cutoff, stats))
 
     if not monitor:
         derived_cutoff = time.time() - DERIVED_RETENTION
@@ -1363,20 +1867,11 @@ def cleanup(home, apply, monitor=False, state=None, archive_repos=False, repo_re
             attempt(lambda: write_json(state / "repo-report.json", report))
 
     # Never start a VM or follow a remote Docker context during scheduled cleanup.
-    socket = home / ".orbstack/run/docker.sock"
-    if not monitor and socket.exists():
-        # Isolate the selected buildx builder as well as Docker's context.
-        with tempfile.TemporaryDirectory(prefix="developer-cleanup-docker-") as docker_config:
-            docker = ["docker", "--config", docker_config, "--host", f"unix://{socket}"]
-            if apply:
-                attempt(lambda: run(docker + ["builder", "prune", "--force", "--filter", "until=168h",
-                                              "--max-used-space", "10GiB"]))
-                attempt(lambda: run(docker + ["image", "prune", "--force", "--filter", "until=720h"]))
-            else:
-                attempt(lambda: run(docker + ["system", "df"]))
-                LOG.info("PLAN unused build cache older than 7 days toward 10GiB; dangling images older than 30 days")
-    elif not monitor:
-        LOG.info("SKIP Docker: local OrbStack socket unavailable")
+    if not monitor:
+        docker_retention = min(DOCKER_CONTAINER_RETENTION, retention)
+        docker_vol_retention = min(DOCKER_VOLUME_RETENTION, retention)
+        clean_docker(home, apply, time.time() - docker_retention, time.time() - docker_vol_retention,
+                     stats, attempt, state=state)
     stats["free_after"] = shutil.disk_usage(home).free
     if apply and state is not None and stats["free_after"] < LOW_FREE and sys.platform == "darwin":
         stamp = state / "last-notification"
