@@ -1,5 +1,6 @@
 # nix-darwin configuration
 {
+  config,
   inputs,
   pkgs,
   username,
@@ -7,6 +8,20 @@
   system,
   ...
 }:
+let
+  nixSystemGc = pkgs.writeShellApplication {
+    name = "nix-system-gc";
+    runtimeInputs = [ config.nix.package ];
+    text = ''
+      # Cap darwin system generations by count before pruning by age and collecting
+      # unreferenced store paths and dangling /nix/var/nix/gcroots/auto symlinks.
+      if [ -e /nix/var/nix/profiles/system ]; then
+        nix-env --profile /nix/var/nix/profiles/system --delete-generations +10
+      fi
+      exec nix-collect-garbage --delete-older-than 14d
+    '';
+  };
+in
 {
   nixpkgs = {
     overlays = [
@@ -24,14 +39,20 @@
       ];
     };
     optimise.automatic = true;
-    gc = {
-      automatic = true;
-      interval = {
+    # Managed by launchd.daemons.nix-gc below so both generation count (+10)
+    # and age (14d) are bounded before store GC.
+    gc.automatic = false;
+  };
+
+  launchd.daemons.nix-gc = {
+    command = "${nixSystemGc}/bin/nix-system-gc";
+    serviceConfig = {
+      RunAtLoad = false;
+      StartCalendarInterval = {
         Weekday = 0;
         Hour = 2;
         Minute = 0;
       };
-      options = "--delete-older-than 30d";
     };
   };
 

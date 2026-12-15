@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -78,4 +78,105 @@ test("a checkout ahead of origin/main applies", () => {
   const applied = f.run("apply");
   expect(applied.code).toBe(0);
   expect(readFileSync(join(f.root, "nh-args"), "utf8")).toBe(`home switch ${f.work} -c me\n`);
+});
+
+test("dot update brew runs update, upgrade, and cleanup", () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "dot-brew-test-")));
+  roots.push(root);
+  const log = join(root, "brew-calls.log");
+  const script = join(root, "dot");
+  writeFileSync(
+    script,
+    `dot_kind=darwin\ndot_target=RMB\nbrew() { printf '%s\\n' "$*" >> ${JSON.stringify(log)}; }\n${dot}`,
+  );
+  const result = Bun.spawnSync(["bash", script, "update", "brew"], {
+    env: { ...process.env, DOTFILES_DIR: root },
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  expect(result.exitCode, result.stderr.toString()).toBe(0);
+  expect(readFileSync(log, "utf8").trim().split("\n")).toEqual([
+    "update",
+    "upgrade",
+    "cleanup --prune=14 -s",
+  ]);
+});
+
+test("dot worktrees scans both Develop and Workspaces without duplicate entries", () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "dot-worktrees-test-")));
+  roots.push(root);
+  const home = join(root, "home");
+  const develop = join(home, "Develop");
+  const workspaces = join(home, "Workspaces");
+  mkdirSync(join(develop, "org"), { recursive: true });
+  mkdirSync(join(workspaces, "team/repos"), { recursive: true });
+
+  const makeRepoWithStaleWorktree = (mainDir: string, wtDir: string) => {
+    const bare = join(root, `${mainDir.replaceAll("/", "_")}.bare.git`);
+    git(root, "init", "--quiet", "--bare", "--initial-branch=main", bare);
+    git(root, "clone", "--quiet", bare, mainDir);
+    git(
+      mainDir,
+      "-c",
+      "user.name=t",
+      "-c",
+      "user.email=t@example.com",
+      "-c",
+      "commit.gpgsign=false",
+      "commit",
+      "--quiet",
+      "--allow-empty",
+      "-m",
+      "init",
+    );
+    git(mainDir, "push", "--quiet", "origin", "HEAD:main");
+    git(mainDir, "worktree", "add", "--quiet", "-b", "feature/stale", wtDir, "origin/main");
+    const headLog = Bun.spawnSync(
+      ["git", "-C", wtDir, "rev-parse", "--path-format=absolute", "--git-path", "logs/HEAD"],
+      { stdout: "pipe", stderr: "pipe" },
+    ).stdout.toString().trim();
+    const oldDate = new Date(Date.now() - 20 * 86400 * 1000);
+    utimesSync(headLog, oldDate, oldDate);
+  };
+
+  const devMain = join(develop, "org/dev-repo");
+  const devWt = join(develop, "org/dev-repo-wt");
+  makeRepoWithStaleWorktree(devMain, devWt);
+
+  // Also link devMain inside Workspaces/team/repos to verify deduplication.
+  symlinkSync(devMain, join(workspaces, "team/repos/dev-repo"));
+
+  const wsMain = join(workspaces, "ws-repo");
+  const wsWt = join(workspaces, "ws-repo-wt");
+  makeRepoWithStaleWorktree(wsMain, wsWt);
+
+  const script = join(root, "dot");
+  writeFileSync(script, `dot_kind=darwin\ndot_target=RMB\n${dot}`);
+  const result = Bun.spawnSync(["bash", script, "worktrees", "--days", "14"], {
+    env: {
+      ...process.env,
+      HOME: home,
+      DOTFILES_DIR: root,
+      GIT_CONFIG_GLOBAL: "/dev/null",
+      GIT_CONFIG_NOSYSTEM: "1",
+    },
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  expect(result.exitCode, result.stderr.toString()).toBe(0);
+  const paths = result.stdout
+    .toString()
+    .trim()
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => line.split("\t")[1]);
+  expect(paths.sort()).toEqual([devWt, wsWt].sort());
+
+  // Missing argument to --days returns usage error cleanly.
+  const missingDays = Bun.spawnSync(["bash", script, "worktrees", "--days"], {
+    env: { ...process.env, HOME: home, DOTFILES_DIR: root },
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  expect(missingDays.exitCode).toBe(64);
 });

@@ -53,7 +53,7 @@ update_flake() {
 run_update_stage() {
   case "$1" in
   flake) update_flake ;;
-  brew) brew_bin update && brew_bin upgrade ;;
+  brew) brew_bin update && brew_bin upgrade && brew_bin cleanup --prune=14 -s ;;
   *) "dot-update-$1" ;;
   esac
 }
@@ -146,16 +146,25 @@ cmd_storage() {
   fi
 }
 
+file_mtime() {
+  stat -c %Y "$1" 2>/dev/null || stat -f %m "$1"
+}
+
 # Linked worktrees that are safe to remove: clean, no ignored files other than
 # build output, every commit on a remote, and untouched for N days. Removal
 # asks for each one and never deletes branches.
 cmd_worktrees() {
-  local remove=0 days=14 root repo common path locked branch index age size extra answer
-  local -a mains=()
+  local remove=0 days=14 root candidate repo common path locked branch index mtime age size extra answer
+  local -a roots=() mains=()
+  local -A seen_commons=()
   while [ "$#" -gt 0 ]; do
     case "$1" in
     --remove) remove=1 ;;
     --days)
+      if [ "$#" -lt 2 ]; then
+        echo "usage: dot worktrees [--days N] [--remove]" >&2
+        return 64
+      fi
       days=$2
       shift
       ;;
@@ -167,24 +176,40 @@ cmd_worktrees() {
     shift
   done
   root=$(develop_root)
+  [ -d "$root" ] && roots+=("$root")
+  if [ -d "$HOME/Workspaces" ] && [ "$HOME/Workspaces" != "$root" ]; then
+    roots+=("$HOME/Workspaces")
+  fi
+  [ "${#roots[@]}" -gt 0 ] || return 0
   export GIT_OPTIONAL_LOCKS=0
-  while IFS= read -r repo; do
-    mains+=("${repo%/.git}")
-  done < <(find "$root" -mindepth 2 -maxdepth 6 \( -name node_modules -o -name .stversions -o -name target \) -prune -o -type d -name .git -print 2>/dev/null)
-  for repo in "${mains[@]}"; do
+  while IFS= read -r candidate; do
+    repo=${candidate%/.git}
     common=$(git -C "$repo" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || continue
-    [ "$common" = "$repo/.git" ] || continue
+    [ -n "${seen_commons[$common]-}" ] && continue
+    seen_commons[$common]=1
+    case "$common" in
+    */.git)
+      repo=${common%/.git}
+      [ -d "$repo" ] && mains+=("$repo")
+      ;;
+    esac
+  done < <(find "${roots[@]}" -mindepth 2 -maxdepth 6 \
+    \( -name node_modules -o -name .stversions -o -name target -o -name .build -o -name build -o -name .venv -o -name DerivedData -o -name .device-lab \) -prune \
+    -o \( -type d -o -type f \) -name .git -print 2>/dev/null)
+  for repo in "${mains[@]}"; do
     while IFS=$'\t' read -r path locked; do
       [ "$path" != "$repo" ] && [ "$locked" = 0 ] && [ -d "$path" ] || continue
       [ -z "$(git -C "$path" status --porcelain --untracked-files=normal 2>/dev/null)" ] || continue
       [ "$(git -C "$path" rev-list --count HEAD --not --remotes 2>/dev/null)" = 0 ] || continue
       extra=$(git -C "$path" ls-files --others --ignored --exclude-standard --directory 2>/dev/null |
-        grep -Ev '^(target|node_modules|\.venv|\.next|\.build|DerivedData|\.direnv|result)/?$' || true)
+        grep -Ev '^(target|node_modules|\.venv|\.next|\.build|build|DerivedData|\.direnv|result)/?$' || true)
       [ -z "$extra" ] || continue
       # The HEAD reflog changes on commit and checkout; scanners rewrite the index.
-      index=$(git -C "$path" rev-parse --path-format=absolute --git-path logs/HEAD)
-      [ -e "$index" ] || index=$(git -C "$path" rev-parse --path-format=absolute --git-path index)
-      age=$((($(date +%s) - $(stat -c %Y "$index")) / 86400))
+      index=$(git -C "$path" rev-parse --path-format=absolute --git-path logs/HEAD 2>/dev/null || true)
+      [ -e "$index" ] || index=$(git -C "$path" rev-parse --path-format=absolute --git-path index 2>/dev/null || true)
+      [ -e "$index" ] || continue
+      mtime=$(file_mtime "$index" 2>/dev/null) || continue
+      age=$((($(date +%s) - mtime) / 86400))
       [ "$age" -ge "$days" ] || continue
       branch=$(git -C "$path" branch --show-current)
       size=$(du -xsh "$path" | cut -f1)

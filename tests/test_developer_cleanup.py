@@ -60,12 +60,14 @@ class CleanupTests(unittest.TestCase):
 
     def test_only_recognized_rust_artifacts_are_discovered(self):
         (self.root / "other/target").mkdir(parents=True)
+        (self.root / "other/build").mkdir(parents=True)
         (self.root / "link").symlink_to(self.project, target_is_directory=True)
         (self.project / "Package.swift").touch()
         (self.project / ".build").mkdir()
-        self.assertEqual(list(cleanup.artifacts([self.root])), [("rust", self.target)])
+        self.assertEqual(list(cleanup.artifacts([self.root])),
+                         [("rust", self.target), ("swift", self.project / ".build")])
         (self.target / "CACHEDIR.TAG").write_text("not a Cargo cache")
-        self.assertEqual(list(cleanup.artifacts([self.root])), [])
+        self.assertEqual(list(cleanup.artifacts([self.root])), [("swift", self.project / ".build")])
 
     def test_age_checks_all_descendants_and_rejects_symlinks(self):
         future = time.time() + 60
@@ -595,15 +597,19 @@ class CleanupTests(unittest.TestCase):
         commands = [call.args[0] for call in run.call_args_list]
         self.assertIn(["uv", "cache", "prune"], commands)
         docker = [cmd for cmd in commands if cmd[0] == "docker"]
-        self.assertEqual(len(docker), 2)
-        self.assertIn("--max-used-space", docker[0])
-        self.assertIn("10GiB", docker[0])
+        self.assertEqual(len(docker), 5)
+        builder_prunes = [cmd for cmd in docker if "builder" in cmd and "prune" in cmd]
+        self.assertEqual(len(builder_prunes), 2)
+        self.assertIn("until=168h", builder_prunes[0])
+        self.assertIn("--max-used-space", builder_prunes[1])
+        self.assertIn("10GiB", builder_prunes[1])
+        self.assertNotIn("until=168h", builder_prunes[1], "hard cap must not be restricted to until=168h")
         for cmd in docker:
             self.assertIn("--config", cmd)
             self.assertIn(f"unix://{socket}", cmd)
-            self.assertNotIn("--all", cmd)
-            self.assertNotIn("volume", cmd)
-            self.assertNotIn("container", cmd)
+            if "prune" in cmd:
+                self.assertNotIn("--all", cmd)
+            self.assertNotIn("rm", cmd)
 
     def test_tool_failure_is_reported_and_dry_run_does_not_prune(self):
         with patch.object(cleanup.shutil, "disk_usage", return_value=shutil_usage(120)), \
@@ -1062,6 +1068,375 @@ class CleanupTests(unittest.TestCase):
         churn = cleanup.detect_reclone_churn(self.root, log_entries, churn_window_days=14)
         self.assertEqual(len(churn), 1)
         self.assertEqual(churn[0]["code"], "reclone_churn")
+
+    def test_docker_cleanup_reclaims_aged_containers_caps_buildkit_and_prunes_only_disposable_volumes(self):
+        socket = self.root / ".orbstack/run/docker.sock"
+        socket.parent.mkdir(parents=True)
+        socket.touch()
+        state = self.root / "state"
+        state.mkdir()
+        now = 1_800_000_000.0
+        old_iso = "2026-10-01T00:00:00.123456789Z"
+        recent_iso = datetime_iso(now - 3600)
+        containers = [
+            {"Id": "old-exited", "Name": "/old-worker", "Config": {"Labels": {}},
+             "State": {"Running": False, "Status": "exited", "FinishedAt": old_iso}},
+            {"Id": "created-never-started", "Name": "/created-worker", "Config": {"Labels": {}},
+             "State": {"Running": False, "Status": "created", "FinishedAt": old_iso}},
+            {"Id": "recent-exited", "Name": "/recent-worker", "Config": {"Labels": {}},
+             "State": {"Running": False, "Status": "exited", "FinishedAt": recent_iso}},
+            {"Id": "still-running", "Name": "/live-worker", "Config": {"Labels": {}},
+             "State": {"Running": True, "Status": "running", "FinishedAt": old_iso}},
+            {"Id": "protected-ma", "Name": "/mobile-andon-qa", "Config": {"Labels": {}},
+             "State": {"Running": False, "Status": "exited", "FinishedAt": old_iso}},
+            {"Id": "kept-label", "Name": "/keep-me", "Config": {"Labels": {"developer-cleanup.keep": "true"}},
+             "State": {"Running": False, "Status": "exited", "FinishedAt": old_iso}},
+        ]
+        volumes = [
+            {"Name": "proj-cargo-target", "CreatedAt": old_iso, "Labels": {}},
+            {"Name": "proj-rust-target", "CreatedAt": old_iso, "Labels": {}},
+            {"Name": "proj-cargo-cache", "CreatedAt": old_iso, "Labels": {}},
+            {"Name": "proj-rustup", "CreatedAt": old_iso, "Labels": {}},
+            {"Name": "proj-venv", "CreatedAt": old_iso, "Labels": {}},
+            {"Name": "e2e_postgres", "CreatedAt": old_iso, "Labels": {}},
+            {"Name": "recently-unmounted-cargo-cache", "CreatedAt": old_iso, "Labels": {}},
+            {"Name": "recent-cargo-target", "CreatedAt": recent_iso, "Labels": {}},
+            # Generic or persistent names must NEVER be matched as disposable.
+            {"Name": "backup_target", "CreatedAt": old_iso, "Labels": {}},
+            {"Name": "media_cache", "CreatedAt": old_iso, "Labels": {}},
+            {"Name": "ci_data", "CreatedAt": old_iso, "Labels": {"com.docker.compose.project": "ci"}},
+            {"Name": "qa_data", "CreatedAt": old_iso, "Labels": {"com.docker.compose.project": "qa"}},
+            {"Name": "r1-chat_postgres", "CreatedAt": old_iso, "Labels": {}},
+            {"Name": "synapse_data", "CreatedAt": old_iso, "Labels": {}},
+            {"Name": "mobileandon-cargo-target", "CreatedAt": old_iso, "Labels": {}},
+            {"Name": "kept-cargo-cache", "CreatedAt": old_iso, "Labels": {"developer-cleanup.keep": "true"}},
+        ]
+        calls = []
+
+        def fake_run(cmd):
+            calls.append(cmd)
+            sub = cmd[cmd.index("unix://" + str(socket)) + 1:]
+            if sub[:2] == ["container", "ls"]:
+                return "\n".join(c["Id"] for c in containers) + "\n"
+            if sub[:2] == ["container", "inspect"]:
+                return "\n".join(json.dumps(c) for c in containers) + "\n"
+            if sub[:2] == ["volume", "ls"]:
+                return "\n".join(v["Name"] for v in volumes) + "\n"
+            if sub[:2] == ["volume", "inspect"]:
+                return "\n".join(json.dumps(v) for v in volumes) + "\n"
+            return ""
+
+        # First observation records first-seen dangling timestamps and deletes NO volumes yet
+        # (even if CreatedAt is old, e.g. a long-lived container just stopped).
+        result = {"skipped": {}, "failures": 0}
+        with patch.object(cleanup, "run", side_effect=fake_run), \
+                patch.object(cleanup.time, "time", return_value=now):
+            cleanup.clean_docker(self.root, True, now - 7 * 86400, now - 7 * 86400,
+                                 result, lambda fn: fn(), state=state)
+        self.assertEqual(result["docker"]["volumes_removed"], 0)
+        self.assertEqual(result["docker"]["volumes_preserved"], 8)
+        tracked_vols = json.loads((state / "docker-volumes.json").read_text())
+        self.assertIn("recently-unmounted-cargo-cache", tracked_vols)
+
+        # Simulate 8 days passing for the first 6 volumes, while recently-unmounted was only seen 1 day ago.
+        old_seen = now - 8 * 86400
+        for name in ("proj-cargo-target", "proj-rust-target", "proj-cargo-cache",
+                     "proj-rustup", "proj-venv", "e2e_postgres"):
+            tracked_vols[name] = old_seen
+        tracked_vols["recently-unmounted-cargo-cache"] = now - 86400
+        cleanup.write_json(state / "docker-volumes.json", tracked_vols)
+
+        # Dry-run never mutates containers, cache, images, or volumes.
+        calls.clear()
+        result = {"skipped": {}, "failures": 0}
+        with patch.object(cleanup, "run", side_effect=fake_run), \
+                patch.object(cleanup.time, "time", return_value=now):
+            cleanup.clean_docker(self.root, False, now - 7 * 86400, now - 7 * 86400,
+                                 result, lambda fn: fn(), state=state)
+        self.assertFalse(any("rm" in cmd or "prune" in cmd for cmd in calls))
+
+        # Apply removes only the aged exited container and continuously-dangling disposable volumes.
+        calls.clear()
+        result = {"skipped": {}, "failures": 0}
+        with patch.object(cleanup, "run", side_effect=fake_run), \
+                patch.object(cleanup.time, "time", return_value=now):
+            cleanup.clean_docker(self.root, True, now - 7 * 86400, now - 7 * 86400,
+                                 result, lambda fn: fn(), state=state)
+        subcmds = [cmd[cmd.index("unix://" + str(socket)) + 1:] for cmd in calls]
+        self.assertIn(["container", "rm", "old-exited"], subcmds)
+        self.assertIn(["builder", "prune", "--force", "--filter", "until=168h"], subcmds)
+        self.assertIn(["builder", "prune", "--force", "--max-used-space", "10GiB"], subcmds)
+        self.assertIn(["image", "prune", "--force", "--filter", "until=720h"], subcmds)
+        vol_rm = [sub for sub in subcmds if sub[:2] == ["volume", "rm"]]
+        self.assertEqual(len(vol_rm), 1)
+        removed_vols = set(vol_rm[0][2:])
+        self.assertEqual(removed_vols, {"proj-cargo-target", "proj-rust-target", "proj-cargo-cache",
+                                        "proj-rustup", "proj-venv", "e2e_postgres"})
+        self.assertEqual(result["docker"], {"containers_removed": 1, "volumes_removed": 6, "volumes_preserved": 8})
+        after_tracked = json.loads((state / "docker-volumes.json").read_text())
+        self.assertNotIn("proj-cargo-target", after_tracked)
+        self.assertIn("recently-unmounted-cargo-cache", after_tracked)
+
+    def test_swift_xcode_and_gradle_build_outputs_follow_manifest_and_safety_checks(self):
+        swift_repo = self.repo("swift-pkg")
+        (swift_repo / "Package.swift").write_text("// swift-tools-version: 6.0\n")
+        (swift_repo / ".build/arm64-apple-darwin/debug").mkdir(parents=True)
+        (swift_repo / ".build/arm64-apple-darwin/debug/app").write_text("bin")
+        # A build/ scripts directory without Xcode build markers inside a SwiftPM repo must NOT be matched.
+        (swift_repo / "build").mkdir()
+        (swift_repo / "build/release.sh").write_text("#!/bin/sh\n")
+
+        xcode_repo = self.repo("ios-app")
+        (xcode_repo / "App.xcodeproj").mkdir()
+        (xcode_repo / "App.xcodeproj/project.pbxproj").write_text("// pbxproj\n")
+        (xcode_repo / "build/Build/Products").mkdir(parents=True)
+        (xcode_repo / "build/Build/Products/App.app").write_text("bin")
+
+        xcode_scripts_repo = self.repo("ios-scripts")
+        (xcode_scripts_repo / "App.xcodeproj").mkdir()
+        (xcode_scripts_repo / "build").mkdir()
+        (xcode_scripts_repo / "build/helper.sh").write_text("#!/bin/sh\n")
+
+        gradle_repo = self.repo("android-app")
+        (gradle_repo / "build.gradle.kts").write_text("// gradle\n")
+        (gradle_repo / "build/outputs/apk").mkdir(parents=True)
+        (gradle_repo / "build/outputs/apk/debug.apk").write_text("apk")
+
+        plain_repo = self.repo("plain-scripts")
+        (plain_repo / "build").mkdir()
+        (plain_repo / "build/deploy.sh").write_text("#!/bin/sh\n")
+
+        found = set(cleanup.artifacts([self.root / "Develop"]))
+        self.assertIn(("swift", swift_repo / ".build"), found)
+        self.assertNotIn(("xcode", swift_repo / "build"), found)
+        self.assertIn(("xcode", xcode_repo / "build"), found)
+        self.assertNotIn(("xcode", xcode_scripts_repo / "build"), found)
+        self.assertIn(("gradle", gradle_repo / "build"), found)
+        self.assertNotIn(("xcode", plain_repo / "build"), found)
+        self.assertNotIn(("gradle", plain_repo / "build"), found)
+
+        # Fresh nested file inside Xcode build keeps it even when top-level dir is aged.
+        self.age(xcode_repo / "build", xcode_repo / "App.xcodeproj", *self.git_activity(xcode_repo))
+        os.utime(xcode_repo / "build/Build/Products", None)
+        cutoff = time.time() - 14 * 86400
+        res = stats()
+        with patch.object(cleanup.Usage, "read", return_value=self.idle):
+            cleanup.clean_build_output("xcode", xcode_repo / "build", True, cutoff, res)
+        self.assertEqual(res["skipped"]["recent_project"], 1)
+        self.assertTrue((xcode_repo / "build").exists())
+
+        # Aging everything lets untracked idle outputs be cleaned, while tracked ones stay.
+        self.age(swift_repo / ".build", swift_repo / "Package.swift", *self.git_activity(swift_repo))
+        self.age(xcode_repo / "build", xcode_repo / "App.xcodeproj", *self.git_activity(xcode_repo))
+        self.age(gradle_repo / "build", gradle_repo / "build.gradle.kts", *self.git_activity(gradle_repo))
+        self.git(gradle_repo, "add", "-f", "build/outputs/apk/debug.apk")
+        res = stats()
+        with patch.object(cleanup.Usage, "read", return_value=self.idle):
+            cleanup.clean_build_output("swift", swift_repo / ".build", True, cutoff, res)
+            cleanup.clean_build_output("xcode", xcode_repo / "build", True, cutoff, res)
+            cleanup.clean_build_output("gradle", gradle_repo / "build", True, cutoff, res)
+        self.assertFalse((swift_repo / ".build").exists())
+        self.assertFalse((xcode_repo / "build").exists())
+        self.assertTrue((gradle_repo / "build").exists(), "tracked build/ must be preserved")
+        self.assertEqual(res["cleaned"], 2)
+        self.assertEqual(res["skipped"]["git_tracked_or_unknown"], 1)
+
+    def test_severe_pressure_shortens_retention_especially_for_inactive_linked_worktrees(self):
+        main_repo = self.repo("rust-main")
+        wt_repo = self.root / "Workspaces/rust-wt"
+        wt_repo.parent.mkdir(parents=True, exist_ok=True)
+        self.git(main_repo, "worktree", "add", "-qb", "feature/wt", str(wt_repo))
+        for repo in (main_repo, wt_repo):
+            (repo / "Cargo.toml").write_text('[package]\nname="x"\nversion="0.1.0"\n')
+            t = repo / "target"
+            t.mkdir()
+            (t / ".rustc_info.json").write_text("{}")
+            (t / "CACHEDIR.TAG").write_text("Signature: 8a477f597d28d172789f06886806bc55\n")
+        now = time.time()
+        with patch.object(cleanup.shutil, "disk_usage", return_value=shutil_usage(40)), \
+                patch.object(cleanup, "finished_project", return_value=False), \
+                patch.object(cleanup, "clean_artifact") as clean, \
+                patch.object(cleanup, "prune_target"), \
+                patch.object(cleanup.time, "time", return_value=now):
+            result = cleanup.cleanup(self.root, True, monitor=True)
+        self.assertTrue(result["pressure"])
+        self.assertTrue(result["severe_pressure"])
+        self.assertEqual(result["retention_days"], 1)
+        by_target = {call.args[1]: call.args[3] for call in clean.call_args_list}
+        self.assertEqual(by_target[main_repo / "target"], now - 86400)
+        self.assertEqual(by_target[wt_repo / "target"], now - 6 * 3600)
+
+    def test_device_lab_rotates_aged_qa_build_artifacts_while_preserving_source_reports_and_recent_runs(self):
+        ws = self.root / "Workspaces/MobileAndon"
+        ws.mkdir(parents=True)
+        self.git(ws, "init", "-q", "-b", "main")
+        (ws / "README.md").write_text("protected source\n")
+        (ws / "Cargo.toml").write_text('[package]\nname="ma"\nversion="0.1.0"\n')
+        (ws / "target").mkdir()
+        (ws / "target/.rustc_info.json").write_text("{}")
+        (ws / "target/CACHEDIR.TAG").write_text("Signature: 8a477f597d28d172789f06886806bc55\n")
+        self.git(ws, "add", "README.md", "Cargo.toml")
+        self.git(ws, "commit", "-qm", "init")
+        self.age(ws / "target", days=30)
+
+        lab = ws / ".device-lab"
+        lab.mkdir()
+        # 7 dated runs: 5 newest must stay even if aged; older 2 beyond keep=5 lose only build artifacts.
+        runs = []
+        for idx in range(7):
+            run_dir = lab / f"qa-202611{10 + idx:02d}"
+            (run_dir / "DerivedData/Build/Products").mkdir(parents=True)
+            (run_dir / "DerivedData/Build/Products/App.app").write_text("big")
+            (run_dir / "phone-derived/Build/Intermediates.noindex").mkdir(parents=True)
+            (run_dir / "phone-derived/Build/Intermediates.noindex/obj.o").write_text("obj")
+            (run_dir / "run.xcresult").mkdir()
+            (run_dir / "run.xcresult/Info.plist").write_text("<plist/>")
+            (run_dir / "report.md").write_text("keep qa report\n")
+            (run_dir / "evidence.json").write_text("{}\n")
+            days_old = 40 - idx * 3  # idx=0: 40d, idx=1: 37d, ..., idx=6: 22d
+            self.age(run_dir, days=days_old)
+            runs.append(run_dir)
+
+        # Extra kept run (older than 40d but marked with KEEP_MARKER).
+        kept_run = lab / "qa-20261001-kept"
+        (kept_run / "DerivedData").mkdir(parents=True)
+        (kept_run / "DerivedData/bin").write_text("keep")
+        (kept_run / cleanup.KEEP_MARKER).touch()
+        self.age(kept_run, days=60)
+
+        # Extra symlinked run (cloud archive link) must never be followed or deleted.
+        external = self.root / "cloud-archive"
+        (external / "DerivedData").mkdir(parents=True)
+        self.age(external, days=60)
+        (lab / "archived-link").symlink_to(external, target_is_directory=True)
+
+        # Nested git repo and symlinked Build marker inside an old run must not be treated as disposable build output.
+        nested_git_run = runs[0] / "nested-repo"
+        nested_git_run.mkdir()
+        self.git(nested_git_run, "init", "-q")
+        (nested_git_run / "DerivedData").mkdir()
+        symlink_marker_dir = runs[0] / "sneaky-build"
+        symlink_marker_dir.mkdir()
+        (symlink_marker_dir / "Build").symlink_to(external / "DerivedData", target_is_directory=True)
+        self.age(runs[0], days=40)
+
+        with patch.object(cleanup.shutil, "disk_usage", return_value=shutil_usage(120)), \
+                patch.object(cleanup.Usage, "read", return_value=self.idle), \
+                patch.object(cleanup, "run", return_value=""):
+            result = cleanup.cleanup(self.root, True)
+
+        self.assertEqual(result["failures"], 0)
+        # Protected MobileAndon repository source and Cargo target remain completely intact.
+        self.assertTrue((ws / "README.md").exists())
+        self.assertTrue((ws / "target/.rustc_info.json").exists())
+        # Nested git repo and symlinked Build marker dir inside old run remain intact.
+        self.assertTrue((nested_git_run / "DerivedData").exists())
+        self.assertTrue(symlink_marker_dir.exists())
+        # Oldest 2 runs beyond newest 5 lose their build artifacts, keep their QA reports.
+        for old_run in runs[:2]:
+            self.assertFalse((old_run / "DerivedData").exists())
+            self.assertFalse((old_run / "phone-derived").exists())
+            self.assertFalse((old_run / "run.xcresult").exists())
+            self.assertTrue((old_run / "report.md").exists())
+            self.assertTrue((old_run / "evidence.json").exists())
+        # Newest 5 runs keep everything.
+        for recent_run in runs[2:]:
+            self.assertTrue((recent_run / "DerivedData").exists())
+            self.assertTrue((recent_run / "run.xcresult").exists())
+        # Keep-marked run and symlinked archive remain untouched.
+        self.assertTrue((kept_run / "DerivedData/bin").exists())
+        self.assertTrue((lab / "archived-link").is_symlink())
+        self.assertTrue((external / "DerivedData").exists())
+
+    def test_clean_nix_gcroots_removes_stale_direnv_and_leftover_nh_roots_safely(self):
+        gcroots = self.root / "gcroots"
+        gcroots.mkdir()
+        nix_store_target = "/nix/store/00000000000000000000000000000000-fixture-env"
+
+        # Two sibling roots in the same stale .direnv must BOTH be removed in one pass
+        # (first unlink must not clobber direnv_dir mtime and skip the second root).
+        stale_repo = self.repo("stale-direnv")
+        (stale_repo / "flake.nix").write_text("{}\n")
+        (stale_repo / ".direnv").mkdir()
+        stale_link_1 = stale_repo / ".direnv/flake-profile-1"
+        stale_link_2 = stale_repo / ".direnv/flake-profile-2"
+        non_store_link = stale_repo / ".direnv/user-link"
+        stale_link_1.symlink_to(nix_store_target)
+        stale_link_2.symlink_to(nix_store_target)
+        non_store_link.symlink_to(stale_repo / "flake.nix")
+        self.age(stale_repo / "flake.nix", stale_repo / ".direnv", stale_link_1, stale_link_2,
+                 non_store_link, *self.git_activity(stale_repo), days=45)
+        (gcroots / "root-stale-1").symlink_to(stale_link_1)
+        (gcroots / "root-stale-2").symlink_to(stale_link_2)
+        (gcroots / "root-non-store").symlink_to(non_store_link)
+        # Path traversal target must be rejected.
+        (gcroots / "root-traversal").symlink_to(str(stale_repo / ".direnv/../.direnv/flake-profile-1"))
+
+        recent_repo = self.repo("recent-direnv")
+        (recent_repo / "flake.nix").write_text("{}\n")
+        (recent_repo / ".direnv").mkdir()
+        recent_link = recent_repo / ".direnv/flake-profile-2"
+        recent_link.symlink_to(nix_store_target)
+        self.age(recent_repo / "flake.nix", recent_repo / ".direnv", recent_link, *self.git_activity(recent_repo), days=5)
+        (gcroots / "root-recent").symlink_to(recent_link)
+
+        ma_repo = self.repo("MobileAndon")
+        (ma_repo / "flake.nix").write_text("{}\n")
+        (ma_repo / ".direnv").mkdir()
+        ma_link = ma_repo / ".direnv/flake-profile-3"
+        ma_link.symlink_to(nix_store_target)
+        self.age(ma_repo / "flake.nix", ma_repo / ".direnv", ma_link, *self.git_activity(ma_repo), days=60)
+        (gcroots / "root-ma").symlink_to(ma_link)
+
+        old_nh_dir = self.root / "nh-darwin12345"
+        old_nh_dir.mkdir()
+        old_nh_link = old_nh_dir / "result"
+        old_nh_link.symlink_to(nix_store_target)
+        self.age(old_nh_link, old_nh_dir, days=3)
+        (gcroots / "root-nh-old").symlink_to(old_nh_link)
+
+        new_nh_dir = self.root / "nh-darwin99999"
+        new_nh_dir.mkdir()
+        new_nh_link = new_nh_dir / "result"
+        new_nh_link.symlink_to(nix_store_target)
+        (gcroots / "root-nh-new").symlink_to(new_nh_link)
+
+        # Dry-run removes nothing.
+        res = stats()
+        with patch.object(cleanup.Usage, "read", return_value=self.idle):
+            out = cleanup.clean_nix_gcroots(self.root, False, res, gcroots_dir=gcroots)
+        self.assertEqual(out, {"direnv_removed": 0, "nh_removed": 0})
+        self.assertEqual(res["candidates"], 3)
+        self.assertTrue(stale_link_1.is_symlink())
+        self.assertTrue(stale_link_2.is_symlink())
+        self.assertTrue(old_nh_link.is_symlink())
+
+        # Running nh prevents cleaning even old nh temp roots, while BOTH stale .direnv roots are removed.
+        nh_busy = cleanup.Usage({"1": "nh"}, set(), {})
+        res = stats()
+        with patch.object(cleanup.Usage, "read", return_value=nh_busy):
+            out = cleanup.clean_nix_gcroots(self.root, True, res, gcroots_dir=gcroots)
+        self.assertEqual(out, {"direnv_removed": 2, "nh_removed": 0})
+        self.assertFalse(stale_link_1.is_symlink())
+        self.assertFalse(stale_link_2.is_symlink())
+        self.assertTrue(non_store_link.is_symlink(), "symlink outside /nix/store must be preserved")
+        self.assertTrue(old_nh_link.is_symlink())
+
+        # Idle apply removes leftover nh root and keeps recent / MobileAndon roots.
+        res = stats()
+        with patch.object(cleanup.Usage, "read", return_value=self.idle):
+            out = cleanup.clean_nix_gcroots(self.root, True, res, gcroots_dir=gcroots)
+        self.assertEqual(out, {"direnv_removed": 0, "nh_removed": 1})
+        self.assertFalse(old_nh_link.is_symlink())
+        self.assertFalse(old_nh_dir.exists())
+        self.assertTrue(recent_link.is_symlink())
+        self.assertTrue(ma_link.is_symlink())
+        self.assertTrue(new_nh_link.is_symlink())
+
+
+def datetime_iso(timestamp):
+    from datetime import datetime, timezone
+    return datetime.fromtimestamp(timestamp, tz=timezone.utc).isoformat()
 
 
 def shutil_usage(gib):

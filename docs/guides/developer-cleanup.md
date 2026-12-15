@@ -12,22 +12,22 @@ CPUはNice 10で低優先度にする。I/Oは標準設定にする。
 
 ## 対象と保持条件
 
-| 対象                           | 処理                                                                                                                              |
-| ------------------------------ | --------------------------------------------------------------------------------------------------------------------------------- |
-| Rust `target`                  | merged PRのprojectは1日保持。通常7日保持。空き100GiB未満では3日以上未更新の非稼働生成物を掃除して空き150GiBを目指す               |
-| `node_modules` `.next` `.venv` | 日次。14日保持。空き100GiB未満では7日。条件は下記                                                                                 |
-| Xcode DerivedData              | 日次。`~/Library/Developer/Xcode/DerivedData`の項目ごとに14日保持。MobileAndonは対象外                                            |
-| Nix user profile               | 日次。最低5世代と30日以内の世代を保持。store GCとdirenv root削除は行わない                                                        |
-| uv                             | 日次。uvが動いていなければ`uv cache prune`で不要cacheを整理                                                                       |
-| pnpm                           | 日次。`pnpm store prune`でどのprojectも参照しないpackageを整理                                                                    |
-| Cargo home                     | 日次。Rust buildが動いていなければ`cargo-cache --autoclean`で展開済みsourceとgit checkoutを削除。取得済みarchiveは残す            |
-| OrbStack build cache           | 日次。7日以上未使用のcacheを対象に10GiBを目安とするGC                                                                             |
-| Docker dangling images         | 日次。作成から30日以上のdangling imageを整理                                                                                      |
-| Git clone・worktree            | 日次。安全条件をすべて満たし保持期間(macOS 30日 / Linux 60日)を超過した未使用checkoutを自動アーカイブし理由と復元手順をログへ記録 |
+| 対象                                                 | 処理                                                                                                                                               |
+| ---------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Rust `target`                                        | merged PRのprojectは1日保持。通常7日保持。空き100GiB未満では3日保持。空き50GiB未満では通常1日・非稼働linked worktreeは6時間保持で150GiBを目指す    |
+| `node_modules` `.next` `.venv` `.build` `build`      | 日次(空き50GiB未満では毎時監視でも対象)。通常14日保持。空き100GiB未満では7日。空き50GiB未満では3日(linked worktreeは6時間)。条件は下記             |
+| `.device-lab/*` QA build生成物                       | 日次(空き50GiB未満では毎時監視でも対象)。最新5件と14日以内(圧迫時7日)を保持し古いrunの`DerivedData`・`.xcresult`等だけを回転。報告とsourceは保護   |
+| Xcode DerivedData                                    | 日次。`~/Library/Developer/Xcode/DerivedData`の項目ごとに14日保持。MobileAndonは対象外                                                             |
+| Nix user profileとGC roots                           | 日次。最低5世代と14日以内の世代を保持。30日超未更新の`.direnv` root(MobileAndon除外)と24時間超残留の`nh-darwin*`一時rootを解除                     |
+| uv                                                   | 日次。uvが動いていなければ`uv cache prune`で不要cacheを整理                                                                                        |
+| pnpm                                                 | 日次。`pnpm store prune`でどのprojectも参照しないpackageを整理                                                                                     |
+| Cargo home                                           | 日次。Rust buildが動いていなければ`cargo-cache --autoclean`で展開済みsourceとgit checkoutを削除。取得済みarchiveは残す                             |
+| OrbStack Docker (container・BuildKit・image・volume) | 日次。7日超停止containerの削除・BuildKit cacheの7日超prune＋10GiB上限適用・30日超dangling image整理・7日超未使用のbuild/cache/一時QA DB volume整理 |
+| Git clone・worktree                                  | 日次。安全条件をすべて満たし保持期間(macOS 30日 / Linux 60日)を超過した未使用checkoutを自動アーカイブし理由と復元手順をログへ記録                  |
 
 Rust `target`と依存の生成物の探索範囲は`~/Develop`・`~/Workspaces`・`~/orca/workspaces`とagentのscratchpad`/private/tmp/claude-<uid>`。
 scratchpadのcloneはclone reportに含めない。
-project内の`.local`と`.device-lab`は永続データとiOS検証結果のため探索しない。
+project内の`.local`と`.device-lab`は通常の生成物・clone探索から除外し、`.device-lab`配下の古いQA build生成物(`DerivedData`・`*.xcresult`・`*.xcarchive`等)だけを別ポリシーで回転する。
 隣接する`Cargo.toml`と`.rustc_info.json`および正しいsignatureの`CACHEDIR.TAG`が必要。
 `CACHEDIR.TAG`が存在しない場合はprofile directoryにCargoの`.fingerprint`があれば対象にする。不正なsignatureのtagは対象外。
 配下の全ファイルとディレクトリのmtimeとctimeが保持期間より古くbuild単位の読み取り記録も保持期間より古い場合だけ候補にする。
@@ -64,8 +64,9 @@ merge後に追加commitや未commitの変更がある場合は通常の保持条
 ## 依存とframeworkの生成物
 
 `node_modules`と`.next`は隣に`package.json`がある場合だけ対象にする。`.venv`は`pyvenv.cfg`がある場合だけ対象にする。
+SwiftPMの`.build`は隣に`Package.swift`がある場合、Xcode/Swiftの`build`は隣に`Package.swift`・`*.xcodeproj`・`*.xcworkspace`・`project.yml`がありかつ`build/`内にXcode生成物(`Build`・`Intermediates.noindex`・`ModuleCache.noindex`・`Index.noindex`・`SourcePackages`)を含む場合、Gradleの`build`は隣に`build.gradle`/`build.gradle.kts`/`settings.gradle`/`settings.gradle.kts`がある場合だけ対象にする。
 Git管理下のprojectだけを対象にし生成物がGit追跡済みなら残す。
-生成物自身と直下の項目・manifestとlockfile・worktreeのHEAD reflogのmtimeがすべて保持期間より古い場合に候補にする。
+生成物自身と直下の項目(Swift/Xcode/Gradleは2階層まで)・manifestとlockfile(`*.xcodeproj/project.pbxproj`を含む)・worktreeのHEAD reflogのmtimeがすべて保持期間より古い場合に候補にする。
 pnpmのsymlinkを含むため配下全体の走査はしない。
 Git indexは走査やpromptの`git status`でも更新されるため活動の判定に使わない。
 対象project内にopen fileやprocessの作業directoryがあれば残す。
@@ -93,14 +94,15 @@ MobileAndonは名前の大文字小文字と区切り文字の違いを正規化
 別名cloneやworktreeについてもGit common directoryとremote URLを確認する。
 該当projectはRust掃除とclone候補判定から除外する。
 
-Swift `.build`・検証用の独立したDerivedData・Archives・DeviceSupport・Simulatorは自動削除しない。
-Xcode DerivedDataはMobileAndonの名前を含む項目を残し他projectの項目だけを14日保持で掃除する。
-MobileAndonの`.device-lab`と成果物も保持する。
+MobileAndonのrepository source・`target`・`.build`・`build`・clone候補判定とXcode DerivedDataは保護し続ける。
+`.device-lab/*`については最新5件と14日以内(圧迫時7日)のQA runを保持した上で、それより古いrun配下の`DerivedData`・`Build/Intermediates.noindex`・`Build/Products`・`*.xcresult`・`*.xcarchive`等の使い捨てbuild生成物だけを回転する。QAログ・Markdownレポート・JSON証跡・symlink・`.developer-cleanup-keep`付きrunとrepository sourceは保持する。
+Archives・DeviceSupport・Simulator本体は自動削除しない。
 
 DockerはOrbStackのローカルsocketと一時configを明示する。
 remote contextや選択中builderを引き継がずOrbStack停止中は起動しない。
-10GiBは未使用期間filterと稼働中cacheの保護を伴うGCの目安であり厳密な上限ではない。
-Docker volumes・停止container・tag付きimageは削除しない。
+7日以上前に終了した停止container(稼働中とMobileAndonと`developer-cleanup.keep=true`は除外)を整理し、BuildKit cacheは7日超の未使用分をpruneした上で期間制限なしの`--max-used-space 10GiB`で上限を強制する。
+dangling imageは30日超を整理し、tag付きimageは削除しない。
+参照数0(`dangling=true`)のvolumeのうち明示的なbuild/cache用(`*-cargo-target`・`*-rust-target`・`*-cargo-cache`・`*-rustup`・`*-venv`・`*-node-modules`・`*-pnpm-store`・`*-gradle-cache`・`*-sccache`・`*-build-cache`・`*-uv-cache`等)および一時DB用(`ephemeral`/`tmp`/`smoke`/`playwright`/`fixture`/`e2e`＋DB名)で、`docker-volumes.json`で保持期間以上連続して未参照と観測されたものだけを削除し、永続データvolumeと汎用名(`backup_target`・`media_cache`等)とMobileAndon関連volumeは保持する。
 Bun cache・アプリ設定・agent履歴とCargo homeの取得済みarchiveもこのjobでは削除しない。
 Bunにはprojectが参照しないcacheだけを消す手段がないため手動で`bun pm cache rm`を使う。
 
@@ -162,11 +164,12 @@ cloneが消えても台帳の行は削除しない。
 
 ## Nix storeとSyncthing
 
-| host  | 処理                                                                                                        |
-| ----- | ----------------------------------------------------------------------------------------------------------- |
-| macOS | nix-darwinの`nix.gc`が日曜02:00に30日より古い世代を削除する。`nix.optimise`がstoreを定期的にhard link化する |
-| Linux | Home Managerの`nh-clean.timer`が毎週`--keep 5 --keep-since 14d`で世代を削除しstore GCを行う                 |
-| Linux | Ansibleが`/etc/nix/nix.custom.conf`へ`auto-optimise-store = true`を書く。`dot server apply`で反映する       |
+| host  | 処理                                                                                                                                                           |
+| ----- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| macOS | nix-darwinの`launchd.daemons.nix-gc`が日曜02:00にsystem世代を最新10世代へ制限してから14日超を削除しstore GCを行う。`nix.optimise`がstoreをhard link化する      |
+| macOS | `developer-cleanup`が日次でuser世代を最新5世代＋14日以内に保ち、30日超未更新の`.direnv` GC root(MobileAndon除外)と24時間超残留の`nh-darwin*`一時rootを解除する |
+| Linux | Home Managerの`nh-clean.timer`が毎週`--keep 5 --keep-since 14d`で世代を削除しstore GCを行う                                                                    |
+| Linux | Ansibleが`/etc/nix/nix.custom.conf`へ`auto-optimise-store = true`を書く。`dot server apply`で反映する                                                          |
 
 `~/Develop`はSyncthingで同期しない。host間の作業の移動はr1hnのsession moveがgitで運ぶ。
 vaultはSyncthingで同期し、homelabは置き換えたファイルを30日保持する。
@@ -181,7 +184,7 @@ dot worktrees         # 14日以上触っていない削除可能なlinked workt
 dot worktrees --days 30 --remove
 ```
 
-`dot worktrees`はghq rootの`~/Develop`以下のlinked worktreeを調べる。
+`dot worktrees`はghq rootの`~/Develop`と`~/Workspaces`の両方からlinked worktreeを調べ、共通git dirで重複を除いて一覧する。
 変更と未追跡ファイルがなく全commitがremoteにありbuild出力以外のignoredファイルもなくHEAD reflogが指定日数以上更新されていないものを表示する。
 lockされたworktreeは除外する。
 `--remove`は1件ずつ確認して`git worktree remove`を実行する。branchは削除しない。
