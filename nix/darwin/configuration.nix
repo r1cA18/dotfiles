@@ -27,7 +27,11 @@ in
     overlays = [
       inputs.self.overlays.additions
     ];
-    config.allowUnfree = true;
+    config = {
+      allowUnfree = true;
+      # Android SDK license accepted by the owner (2026-11-27).
+      android_sdk.accept_license = true;
+    };
   };
 
   nix = {

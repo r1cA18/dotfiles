@@ -72,7 +72,10 @@ in
   homeConfigurations."r1ca18@homelab" = home-manager.lib.homeManagerConfiguration {
     pkgs = import nixpkgs {
       system = "x86_64-linux";
-      config.allowUnfree = true;
+      config = {
+        allowUnfree = true;
+        android_sdk.accept_license = true;
+      };
     };
     extraSpecialArgs = {
       inherit inputs;
@@ -87,7 +90,10 @@ in
       inputs.r1hn.homeManagerModules.capabilities
       ../home-manager/hosts/homelab.nix
       {
-        nixpkgs.config.allowUnfree = true;
+        nixpkgs.config = {
+          allowUnfree = true;
+          android_sdk.accept_license = true;
+        };
         nixpkgs.overlays = [
           inputs.self.overlays.additions
         ];
