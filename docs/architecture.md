@@ -43,6 +43,7 @@ dotfiles/
 │   │   │   └── olympus-legacy.nix # r1hn jobsへ移行中のOlympus unit
 │   │   └── programs/         # 各プログラムの設定
 │   │       ├── packages.nix  # パッケージ、PATH、環境変数
+│   │       ├── android.nix   # Android SDK/NDK、JDK 21、Gradle、adb/scrcpy
 │   │       ├── zsh.nix       # Zsh、abbr、help
 │   │       ├── nh.nix        # nh 設定
 │   │       ├── dot.nix       # dotfiles操作CLI (dot.sh)

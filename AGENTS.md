@@ -48,6 +48,7 @@ macOS/Linux用のdotfiles。Nix (nix-darwin + home-manager) で管理。
 | やりたいこと           | 編集ファイル                                                                           |
 | ---------------------- | -------------------------------------------------------------------------------------- |
 | CLIツール追加          | `nix/home-manager/programs/packages.nix`                                               |
+| Android開発環境        | `nix/home-manager/programs/android.nix`                                                |
 | GUIアプリ追加 (macOS)  | `nix/darwin/configuration.nix` の `homebrew.casks`                                     |
 | エイリアス追加         | `nix/home-manager/programs/zsh.nix`                                                    |
 | 環境変数/PATH          | `nix/home-manager/programs/packages.nix`                                               |
