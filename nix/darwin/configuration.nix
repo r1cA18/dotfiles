@@ -78,25 +78,16 @@ in
     # so apps removed by hand are dropped here without uninstalling anything.
     taps = [
       "anthropics/tap"
-      {
-        name = "r1cA18/orca";
-        clone_target = "https://github.com/r1cA18/orca.git";
-        trusted = true;
-      }
     ];
     casks = [
       "1password"
       "affinity"
       "alt-tab"
-      "amical"
       "anthropics/tap/ant"
-      "aqua-voice"
       "aside"
       "nikitabobko/tap/aerospace"
-      "autodesk-fusion"
       "balenaetcher"
       "bambu-studio"
-      "beeper"
       "figma"
       "ghostty"
       "google-chrome"
@@ -104,14 +95,11 @@ in
       "google-japanese-ime"
       "karabiner-elements"
       "keyboardcleantool"
-      "microsoft-powerpoint"
       "microsoft-word"
       "notion"
       "notunes"
       "ollama-app"
       "orbstack"
-      # Personal Orca build; kept until Orca is retired.
-      "r1cA18/orca/orca-personal"
       "raycast"
       "stirling-pdf"
       "switchbar"
@@ -123,14 +111,14 @@ in
     #   needs `brew install --cask --adopt <cask>` first: AWS VPN Client
     #   (aws-vpn-client)
     # - no cask: AutoRaise, Blackmagic Proxy Generator Lite, Blackmagic RAW,
-    #   DaVinci Resolve, Overshell, CCSpace (~/Applications)
+    #   DaVinci Resolve, Overshell, r1 code, r1 Notetaker, Teleop Station,
+    #   CCSpace (~/Applications)
     masApps = {
       "Developer" = 640199958;
-      "Numbers" = 361304891;
-      "Pages" = 361309726;
       "RunCat Neo" = 6757801838;
       "TestFlight" = 899247664;
       "WeChat" = 836500024;
+      "Windows App" = 1295203466;
       "Xcode" = 497799835;
     };
   };
