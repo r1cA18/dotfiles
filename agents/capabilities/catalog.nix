@@ -341,6 +341,39 @@ let
       source = "https://mcp.deepwiki.com/mcp";
       mcp.local.url = "https://mcp.deepwiki.com/mcp";
     };
+    # mekiki's own MCP server (stdio): the same read-only discovery and
+    # verification as the CLI, for clients that prefer tools over a shell.
+    mekiki-mcp = {
+      kind = "mcp";
+      tier = "catalog";
+      tags = [
+        "research"
+        "security"
+      ];
+      description = "OSS discovery, comparison and anti-slopsquatting checks over MCP (mekiki)";
+      source = "github:sahenjp/mekiki v2026.12.8 (nix/pkgs/mekiki)";
+      mcp.local = {
+        command = lib.getExe pkgs.mekiki;
+        args = [ "mcp" ];
+      };
+    };
+    # Monid: one account for many paid data endpoints (web search and
+    # scraping, social platforms, enrichment, maps, reviews). discover and
+    # inspect are free, run is billed per call to the Monid wallet. Signs in
+    # with OAuth in the browser per client; enable it only where the owner
+    # signed in. The CLI (npm) is not installed: the MCP server needs none.
+    monid = {
+      kind = "mcp";
+      tier = "catalog";
+      tags = [
+        "research"
+        "web"
+        "paid"
+      ];
+      description = "Paid per-call data tools behind one account: search, scraping, social, enrichment (Monid; OAuth)";
+      source = "https://mcp.monid.ai/v1";
+      mcp.local.url = "https://mcp.monid.ai/v1";
+    };
     # Runs from the Workfolio checkout (bun install done there). The URL and
     # the group's token come from r1hn's [env.<group>], never from this file.
     workfolio-mcp = {
@@ -654,6 +687,19 @@ let
 
   # Tools on PATH: no context cost. The r1hn-capabilities skill names them.
   tools = {
+    # OSS discovery and package checks: `mekiki discover|compare|verify|
+    # audit|inspect|alternatives --json`, GitHub, registries and HN, no key
+    # (GITHUB_TOKEN or gh auth raises the rate limit). Read only.
+    mekiki =
+      tool "Find, compare and verify OSS packages and repos before adopting them (mekiki)" pkgs.mekiki
+      // {
+        tags = [
+          "tool"
+          "research"
+          "security"
+        ];
+        source = "github:sahenjp/mekiki v2026.12.8 (nix/pkgs/mekiki)";
+      };
     # Only `python3.13`, so the system `python3` stays as it is.
     python3-13 =
       tool "Python 3.13 as python3.13, for skills that need 3.12+ (last30days)"

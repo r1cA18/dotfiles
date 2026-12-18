@@ -4,6 +4,7 @@ pkgs:
   deepseek-harness = pkgs.callPackage ./deepseek-harness { };
   difit = pkgs.callPackage ./difit { };
   mdv = pkgs.callPackage ./mdv { };
+  mekiki = pkgs.callPackage ./mekiki { };
 }
 //
   pkgs.lib.optionalAttrs
