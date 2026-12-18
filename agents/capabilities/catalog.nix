@@ -218,7 +218,10 @@ let
     x-article-publisher = catalog [ "publishing" ] "Prepare or publish X Articles" { };
     masao-research = catalog [ "research" ] "Follow one AI explainer channel across platforms" { };
     notebooklm-skill = catalog [ "research" ] "Query NotebookLM notebooks" { };
-    last30days = catalog [ "research" ] "Recent discussion across Reddit, X, YouTube and HN" { };
+    # Free: Reddit, HN, GitHub, YouTube. X through the xAI key that
+    # x-research uses (capabilities.nix links ~/.config/last30days/.env).
+    # Needs Python 3.12+ (the python3-13 tool).
+    last30days = baseline [ "research" ] "Recent discussion across Reddit, X, YouTube and HN" { };
     exa-search = catalog [ "research" ] "Exa neural web and code search (needs an Exa key)" {
       source = "${pkgs.exa-agent-skills}/share/skills/exa-agent-skills/exa-search";
     };
@@ -651,6 +654,18 @@ let
 
   # Tools on PATH: no context cost. The r1hn-capabilities skill names them.
   tools = {
+    # Only `python3.13`, so the system `python3` stays as it is.
+    python3-13 =
+      tool "Python 3.13 as python3.13, for skills that need 3.12+ (last30days)"
+        (
+          pkgs.runCommand "python3.13" { } ''
+            mkdir -p $out/bin
+            ln -s ${pkgs.python313}/bin/python3.13 $out/bin/python3.13
+          ''
+        )
+      // {
+        source = "nixpkgs#python313";
+      };
     yt-dlp = tool "Download video, audio and subtitles" pkgs.yt-dlp;
     ffmpeg = tool "Convert and cut audio and video" pkgs.ffmpeg;
     markitdown = tool "Any document to Markdown" pkgs.markitdown;

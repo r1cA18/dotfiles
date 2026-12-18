@@ -111,6 +111,11 @@ in
 
   config = lib.mkMerge [
     {
+      # last30days reads its keys from here; X goes through the xAI key
+      # x-research keeps in the vault. A link, so the key is not copied.
+      home.file.".config/last30days/.env".source =
+        config.lib.file.mkOutOfStoreSymlink "${config.home.homeDirectory}/vault/40_AI/x-research/.env";
+
       dotfiles.capabilities = {
         inherit entries;
         projectedByR1hn = projected;
