@@ -92,16 +92,8 @@ _: {
 
       # アプリを起動時にworkspaceへ割り当て
       [[on-window-detected]]
-      if.app-id = "com.stablyai.orca"
-      run = "move-node-to-workspace 1"
-
-      [[on-window-detected]]
       if.app-id = "at.studio.AsideBrowser"
       run = "move-node-to-workspace 2"
-
-      [[on-window-detected]]
-      if.app-id = "com.openai.chat"
-      run = "move-node-to-workspace 4"
     '';
   };
 }
