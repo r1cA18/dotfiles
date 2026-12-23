@@ -4,10 +4,10 @@
 
 ## ファイル
 
-| ファイル                         | 役割                                                                                 |
-| -------------------------------- | ------------------------------------------------------------------------------------ |
-| `windows/setup.ps1`              | sshd・GitHubとローカル追加の公開鍵・`winget configure`・有線NICのWOL・Sunshineの設定 |
-| `windows/configuration.dsc.yaml` | wingetで入れるアプリ(Sunshine・ViGEmBusを含む)とOS設定                               |
+| ファイル                         | 役割                                                                                                    |
+| -------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| `windows/setup.ps1`              | sshd・GitHubとローカル追加の公開鍵・`winget configure`・Tailscale無人接続・有線NICのWOL・Sunshineの設定 |
+| `windows/configuration.dsc.yaml` | wingetで入れるアプリ(Sunshine・ViGEmBusを含む)とOS設定                                                  |
 
 ## 接続
 
@@ -52,8 +52,9 @@ wingetに無いか、IDが変わりやすいものは必要に応じて手で入
 
 ### BIOSとWindows側
 
-- BIOSで`PCIE Devices Power On`を`Enabled`にする(S5シャットダウンからのWOLが効かない場合は`Deep Sleep`を`Disabled`にする)
-- Windows側の有線NIC設定(Magic Packetのみスリープ解除・PME有効・`wake_armed`登録)は`windows/setup.ps1`が冪等に適用する
+- BIOSで`PCIE Devices Power On`を`Enabled`にする(S5シャットダウンからのWOLが効かない場合のみ`Deep Sleep`等の省電力項目を確認する)
+- Windows側の有線NIC設定(Magic Packetのみスリープ解除・PME有効・`wake_armed`登録)とTailscaleのUnattended Mode(`tailscale set --unattended`)は`windows/setup.ps1`が冪等に適用する
+- TailscaleをUnattended Modeにすることで、S5からWOL起動した直後のWindowsサインイン前でもTailscale・SSH・`SunshineService`へ接続できる
 
 ### Mac・homelab側 (`rwc-power`)
 

@@ -43,6 +43,19 @@ winget configure --file "$PSScriptRoot\configuration.dsc.yaml" `
     --accept-configuration-agreements --disable-interactivity
 if ($LASTEXITCODE -ne 0) { throw "winget configure failed with exit code $LASTEXITCODE" }
 
+Step 'Tailscale unattended mode (connect before Windows sign-in)'
+$tailscaleCmd = Get-Command tailscale -ErrorAction SilentlyContinue
+if (-not $tailscaleCmd -and (Test-Path 'C:\Program Files\Tailscale\tailscale.exe')) {
+    $tailscaleCmd = Get-Command 'C:\Program Files\Tailscale\tailscale.exe'
+}
+if ($tailscaleCmd) {
+    $tsStatus = & $tailscaleCmd.Source status --json 2>$null | ConvertFrom-Json -ErrorAction SilentlyContinue
+    if ($tsStatus -and $tsStatus.BackendState -eq 'Running') {
+        & $tailscaleCmd.Source set --unattended
+        if ($LASTEXITCODE -ne 0) { throw "tailscale set --unattended failed with exit code $LASTEXITCODE" }
+    }
+}
+
 Step 'Wake-on-LAN (wired Ethernet)'
 $wiredAdapters = @(Get-NetAdapter -Physical -ErrorAction SilentlyContinue |
     Where-Object { $_.MediaType -eq '802.3' -and $_.Status -eq 'Up' })
