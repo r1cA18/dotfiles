@@ -218,7 +218,6 @@ let
       bun
       nodejs_22
       pnpm
-      gemini-cli
 
       # Typesetting
       typst
