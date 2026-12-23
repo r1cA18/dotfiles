@@ -301,6 +301,11 @@ let
       desc = "Operate dotfiles (apply / build / update / rollback / clean ...)";
       help = "dotfilesの操作をまとめた実行fileです。subcommand一覧: dot help\n\n  dot apply\n  dot build\n  dot update\n  dot update help\n\ndot update は各段階を順に実行し失敗した段階があっても続行します。";
     };
+    rwc-power = {
+      cmd = "rwc-power <wake|sleep|shutdown|status|sunshine-ui>";
+      desc = "Wake, sleep, shut down or open Sunshine UI on rwc";
+      help = "Windows PC (rwc) の遠隔電源操作とSunshine Web UI転送。\n\n  rwc-power wake [--local] [--wait]\n  rwc-power sleep\n  rwc-power shutdown\n  rwc-power status\n  rwc-power sunshine-ui\n\nMACアドレスは ~/.config/rwc/mac に1行で保存します。詳細: docs/guides/windows.md";
+    };
   };
 
   canonicalCommands = lib.optionalAttrs r1hnEnabled {

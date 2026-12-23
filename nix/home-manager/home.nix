@@ -12,6 +12,7 @@
     ./programs/cargo.nix
     ./programs/git.nix
     ./programs/ssh.nix
+    ./programs/rwc.nix
     ./programs/zsh.nix
     ./programs/atuin.nix
     ./programs/zoxide.nix
