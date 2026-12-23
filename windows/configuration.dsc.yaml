@@ -92,3 +92,17 @@ properties:
       settings:
         id: Modrinth.ModrinthApp
         source: winget
+
+    # Remote gaming
+    - resource: Microsoft.WinGet.DSC/WinGetPackage
+      directives:
+        description: Sunshine game streaming host (Moonlight)
+      settings:
+        id: LizardByte.Sunshine
+        source: winget
+    - resource: Microsoft.WinGet.DSC/WinGetPackage
+      directives:
+        description: ViGEmBus virtual gamepad driver for Sunshine
+      settings:
+        id: ViGEm.ViGEmBus
+        source: winget

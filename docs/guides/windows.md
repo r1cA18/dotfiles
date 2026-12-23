@@ -4,14 +4,14 @@
 
 ## ファイル
 
-| ファイル                         | 役割                                                            |
-| -------------------------------- | --------------------------------------------------------------- |
-| `windows/setup.ps1`              | sshd・GitHubの公開鍵・`winget configure`の実行                  |
-| `windows/configuration.dsc.yaml` | wingetで入れるアプリとOS設定(dark mode・拡張子と隠しfileの表示) |
+| ファイル                         | 役割                                                                                 |
+| -------------------------------- | ------------------------------------------------------------------------------------ |
+| `windows/setup.ps1`              | sshd・GitHubとローカル追加の公開鍵・`winget configure`・有線NICのWOL・Sunshineの設定 |
+| `windows/configuration.dsc.yaml` | wingetで入れるアプリ(Sunshine・ViGEmBusを含む)とOS設定                               |
 
 ## 接続
 
-Macから`ssh rwc`でWindowsのPowerShellに接続する。`setup.ps1`が`https://github.com/r1cA18.keys`の公開鍵を`C:\ProgramData\ssh\administrators_authorized_keys`へ登録する。
+Macや`homelab`から`ssh rwc`でWindowsのPowerShellに接続する。`setup.ps1`は`https://github.com/r1cA18.keys`の公開鍵を`C:\ProgramData\ssh\administrators_authorized_keys`へ登録する。Home Assistantの遠隔シャットダウン鍵などhost固有の追加鍵は`C:\ProgramData\ssh\administrators_authorized_keys.local`に置くと、`setup.ps1`を再実行しても維持される。
 
 ## 初回セットアップ
 
@@ -47,6 +47,47 @@ wingetに無いか、IDが変わりやすいものは必要に応じて手で入
 - Meta Horizon Link(SteamVRはSteamから入る)
 - Riot Client
 - マウス・キーボードのソフト(Pulsar Fusion・RK Keyboard)とGIGABYTE Control Center
+
+## Wake-on-LANと遠隔電源操作
+
+### BIOSとWindows側
+
+- BIOSで`PCIE Devices Power On`を`Enabled`にする(S5シャットダウンからのWOLが効かない場合は`Deep Sleep`を`Disabled`にする)
+- Windows側の有線NIC設定(Magic Packetのみスリープ解除・PME有効・`wake_armed`登録)は`windows/setup.ps1`が冪等に適用する
+
+### Mac・homelab側 (`rwc-power`)
+
+有線NICのMACアドレスは公開repositoryへ書かず、各hostの`~/.config/rwc/mac`へ1行で保存する。
+
+```bash
+mkdir -p ~/.config/rwc
+printf 'AA:BB:CC:DD:EE:FF\n' > ~/.config/rwc/mac
+```
+
+操作コマンドは`nix/home-manager/programs/packages.nix`が`wakeonlan`と一緒に配布する。
+
+```bash
+rwc-power wake --wait   # 外出先からもhomelab経由で有線LANへWOLを送りSSH復帰を待つ
+rwc-power wake --local  # 同一LANから直接WOLを送る
+rwc-power sleep         # SSH経由でS3スリープへ移行する
+rwc-power shutdown      # SSH経由でシャットダウンする
+rwc-power status        # TailscaleとSSHの疎通を確認する
+```
+
+## Sunshine + Moonlight (iPadリモートプレイ)
+
+`windows/configuration.dsc.yaml`が`LizardByte.Sunshine`と仮想ゲームパッドドライバ`ViGEm.ViGEmBus`を導入し、`windows/setup.ps1`が`SunshineService`の自動起動と`C:\Program Files\Sunshine\config\sunshine.conf`のベース設定(`encoder = nvenc`・`upnp = disabled`・`origin_web_ui_allowed = lan`)を適用する。ルーターのポート開放はせず、外出先からはTailscale経由で接続する。
+
+### 初回セットアップとペアリング
+
+1. `rwc-power sunshine-ui`をMacで実行し、ブラウザで`https://127.0.0.1:47990`を開く(自己署名証明書を許可し、管理アカウントを作成する)
+2. iPadのMoonlightを開き、ホストとして`rwc`のTailscale IPv4またはMagicDNS名を追加する
+3. Moonlightに表示された4桁PINをSunshine Web UIのPIN画面へ入力してペアリングする
+4. Steam Big PictureやDesktopが起動でき、GPUエンコード(NVENC)で映像とコントローラー入力が通ることを確認する
+
+### 物理モニターOFFで運用する場合
+
+物理モニターの電源を切った状態で配信しようとするとWindowsの画面キャプチャが失敗する場合がある。その運用へ移行するときはVirtual Display Driverの導入またはHDMIダミープラグを追加する。
 
 ## 日常の運用
 

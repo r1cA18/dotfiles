@@ -21,18 +21,107 @@ if (-not (Get-NetFirewallRule -Name 'OpenSSH-Server-In-TCP' -ErrorAction Silentl
 New-ItemProperty -Path 'HKLM:\SOFTWARE\OpenSSH' -Name DefaultShell -PropertyType String -Force `
     -Value "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" | Out-Null
 
-Step 'SSH keys from GitHub'
+Step 'SSH keys from GitHub (+ optional local keys)'
 # r1ca18 is an administrator, so sshd reads this file and ignores ~/.ssh/authorized_keys.
 # sshd also ignores the file unless only Administrators and SYSTEM can access it.
+# Put host-local extra keys (e.g. Home Assistant shutdown key) in
+# C:\ProgramData\ssh\administrators_authorized_keys.local so reruns preserve them.
 $keysFile = "$env:ProgramData\ssh\administrators_authorized_keys"
-$keys = (Invoke-RestMethod -Uri $githubKeys).Trim()
-if (-not $keys) { throw "no keys at $githubKeys" }
-Set-Content -Path $keysFile -Value $keys -Encoding ascii
+$localKeysFile = "$env:ProgramData\ssh\administrators_authorized_keys.local"
+$keys = @((Invoke-RestMethod -Uri $githubKeys).Trim())
+if (Test-Path -LiteralPath $localKeysFile) {
+    $localKeys = (Get-Content -LiteralPath $localKeysFile -Raw).Trim()
+    if ($localKeys) { $keys += $localKeys }
+}
+$combinedKeys = ($keys | Where-Object { $_ }) -join "`n"
+if (-not $combinedKeys) { throw "no keys at $githubKeys" }
+Set-Content -Path $keysFile -Value $combinedKeys -Encoding ascii
 icacls.exe $keysFile /inheritance:r /grant 'Administrators:F' /grant 'SYSTEM:F' | Out-Null
 
 Step 'apps and settings (winget configure)'
 winget configure --file "$PSScriptRoot\configuration.dsc.yaml" `
     --accept-configuration-agreements --disable-interactivity
 if ($LASTEXITCODE -ne 0) { throw "winget configure failed with exit code $LASTEXITCODE" }
+
+Step 'Wake-on-LAN (wired Ethernet)'
+$wiredAdapters = @(Get-NetAdapter -Physical -ErrorAction SilentlyContinue |
+    Where-Object { $_.MediaType -eq '802.3' -and $_.Status -eq 'Up' })
+foreach ($nic in $wiredAdapters) {
+    Set-NetAdapterPowerManagement -Name $nic.Name `
+        -WakeOnMagicPacket Enabled -WakeOnPattern Disabled -ErrorAction SilentlyContinue
+    $advDesired = @{
+        '*WakeOnMagicPacket' = '1'
+        'EnablePME'          = '1'
+        '*WakeOnPattern'     = '0'
+        'WakeOnLink'         = '0'
+    }
+    foreach ($kw in $advDesired.Keys) {
+        $prop = Get-NetAdapterAdvancedProperty -Name $nic.Name -RegistryKeyword $kw -ErrorAction SilentlyContinue
+        if ($prop -and ($prop.RegistryValue -join ',') -ne $advDesired[$kw]) {
+            Set-NetAdapterAdvancedProperty -Name $nic.Name -RegistryKeyword $kw -RegistryValue $advDesired[$kw]
+        }
+    }
+    & powercfg /deviceenablewake $nic.InterfaceDescription | Out-Null
+    $pnpMatch = [regex]::Escape($nic.PnPDeviceID)
+    $magicOnly = Get-CimInstance -Namespace root\wmi -ClassName MSNdis_DeviceWakeOnMagicPacketOnly -ErrorAction SilentlyContinue |
+        Where-Object { $_.InstanceName -match $pnpMatch }
+    foreach ($inst in $magicOnly) {
+        if (-not $inst.EnableWakeOnMagicPacketOnly) {
+            Set-CimInstance -InputObject $inst -Property @{ EnableWakeOnMagicPacketOnly = $true }
+        }
+    }
+}
+
+Step 'Sunshine service and base config'
+$sunshineService = Get-Service -Name 'SunshineService' -ErrorAction SilentlyContinue
+if ($sunshineService) {
+    Set-Service -Name 'SunshineService' -StartupType Automatic
+    $sunshineDir = Join-Path $env:ProgramFiles 'Sunshine\config'
+    $sunshineConf = Join-Path $sunshineDir 'sunshine.conf'
+    if (-not (Test-Path -LiteralPath $sunshineDir)) {
+        New-Item -ItemType Directory -Path $sunshineDir -Force | Out-Null
+    }
+    $lines = New-Object 'System.Collections.Generic.List[string]'
+    if (Test-Path -LiteralPath $sunshineConf) {
+        foreach ($line in [System.IO.File]::ReadAllLines($sunshineConf)) {
+            if ($line.Trim()) {
+                [void]$lines.Add($line)
+            }
+        }
+    }
+    $desired = [ordered]@{
+        'encoder'               = 'nvenc'
+        'upnp'                  = 'disabled'
+        'origin_web_ui_allowed' = 'lan'
+    }
+    $changed = $false
+    foreach ($key in $desired.Keys) {
+        $targetLine = "$key = $($desired[$key])"
+        $pattern = "^\s*$([regex]::Escape($key))\s*="
+        $matchedIndex = -1
+        for ($i = 0; $i -lt $lines.Count; $i++) {
+            if ($lines[$i] -match $pattern) {
+                $matchedIndex = $i
+                break
+            }
+        }
+        if ($matchedIndex -ge 0) {
+            if ($lines[$matchedIndex].Trim() -ne $targetLine) {
+                $lines[$matchedIndex] = $targetLine
+                $changed = $true
+            }
+        } else {
+            [void]$lines.Add($targetLine)
+            $changed = $true
+        }
+    }
+    if ($changed -or -not (Test-Path -LiteralPath $sunshineConf)) {
+        $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+        [System.IO.File]::WriteAllText($sunshineConf, (($lines.ToArray() -join "`n") + "`n"), $utf8NoBom)
+        Restart-Service -Name 'SunshineService' -Force
+    } elseif ($sunshineService.Status -ne 'Running') {
+        Start-Service -Name 'SunshineService'
+    }
+}
 
 Step 'done'
