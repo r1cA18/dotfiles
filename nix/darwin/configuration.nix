@@ -96,6 +96,7 @@ in
       "karabiner-elements"
       "keyboardcleantool"
       "microsoft-word"
+      "moonlight"
       "notion"
       "notunes"
       "ollama-app"
