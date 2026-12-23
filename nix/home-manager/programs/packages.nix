@@ -210,125 +210,6 @@ let
     '';
   };
 
-  # Remote power and Sunshine Web UI helper for the Windows gaming PC (rwc).
-  # Reads the wired NIC MAC from $RWC_MAC or ~/.config/rwc/mac so hardware
-  # addresses stay out of this public repository.
-  rwcPower = pkgs.writeShellApplication {
-    name = "rwc-power";
-    runtimeInputs = [
-      pkgs.openssh
-      pkgs.wakeonlan
-      pkgs.coreutils
-    ];
-    text = ''
-      set -euo pipefail
-
-      usage() {
-        cat >&2 <<'EOF'
-      usage: rwc-power <command> [options]
-
-      commands:
-        wake [--local] [--wait]  Send Wake-on-LAN magic packet (via homelab when remote)
-        sleep                    Put rwc into S3 sleep over SSH
-        shutdown                 Shut down rwc cleanly over SSH
-        status                   Check Tailscale and SSH reachability
-        sunshine-ui [port]       Forward Sunshine Web UI to https://127.0.0.1:<port> (default 47990)
-      EOF
-      }
-
-      read_config_value() {
-        local file="$1"
-        if [[ -f "$file" ]]; then
-          awk '!/^[[:space:]]*(#|$)/ { gsub(/^[[:space:]]+|[[:space:]]+$/, ""); print; exit }' "$file"
-        fi
-      }
-
-      cmd="''${1:-help}"
-      shift || true
-
-      case "$cmd" in
-        wake)
-          local_only=0
-          wait_ready=0
-          while [[ $# -gt 0 ]]; do
-            case "$1" in
-              --local) local_only=1 ;;
-              --wait) wait_ready=1 ;;
-              *)
-                echo "rwc-power wake: unknown option: $1" >&2
-                exit 2
-                ;;
-            esac
-            shift
-          done
-
-          mac="''${RWC_MAC:-$(read_config_value "$HOME/.config/rwc/mac")}"
-          if [[ -z "$mac" ]]; then
-            echo "rwc-power: MAC address not set. Put it in ~/.config/rwc/mac or set RWC_MAC." >&2
-            exit 1
-          fi
-          broadcast="''${RWC_BROADCAST:-$(read_config_value "$HOME/.config/rwc/broadcast")}"
-          broadcast="''${broadcast:-192.168.0.255}"
-          host_short="$(hostname -s 2>/dev/null || hostname)"
-
-          if [[ "$local_only" -eq 0 && "$host_short" != "homelab" ]]; then
-            if ssh -o ConnectTimeout=5 -o BatchMode=yes homelab -- wakeonlan -i "$broadcast" "$mac"; then
-              :
-            else
-              echo "rwc-power: homelab relay failed; falling back to local LAN broadcast" >&2
-              wakeonlan -i "$broadcast" "$mac"
-            fi
-          else
-            wakeonlan -i "$broadcast" "$mac"
-          fi
-
-          if [[ "$wait_ready" -eq 1 ]]; then
-            for _ in $(seq 1 30); do
-              if timeout 4 ssh -o ConnectTimeout=2 -o BatchMode=yes rwc hostname >/dev/null 2>&1; then
-                echo "rwc is up"
-                exit 0
-              fi
-              sleep 2
-            done
-            echo "rwc-power: timed out waiting for SSH on rwc" >&2
-            exit 1
-          fi
-          ;;
-        sleep)
-          ssh -o ConnectTimeout=5 -o BatchMode=yes rwc \
-            'powershell -NoProfile -Command "Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.Application]::SetSuspendState([System.Windows.Forms.PowerState]::Suspend, $false, $false) | Out-Null"'
-          ;;
-        shutdown)
-          ssh -o ConnectTimeout=5 -o BatchMode=yes rwc 'shutdown /s /t 0'
-          ;;
-        status)
-          if command -v tailscale >/dev/null 2>&1; then
-            tailscale status 2>/dev/null | grep -E '(^|[[:space:]])rwc([[:space:]]|$)' || true
-          fi
-          if timeout 4 ssh -o ConnectTimeout=2 -o BatchMode=yes rwc hostname >/dev/null 2>&1; then
-            echo "ssh: reachable"
-          else
-            echo "ssh: unreachable"
-            exit 1
-          fi
-          ;;
-        sunshine-ui)
-          port="''${1:-47990}"
-          echo "Forwarding Sunshine Web UI to https://127.0.0.1:$port (Ctrl-C to stop)" >&2
-          exec ssh -N -L "127.0.0.1:$port:127.0.0.1:47990" rwc
-          ;;
-        help|-h|--help)
-          usage
-          ;;
-        *)
-          echo "rwc-power: unknown command: $cmd" >&2
-          usage
-          exit 2
-          ;;
-      esac
-    '';
-  };
-
   # 共通パッケージ (両OS)
   commonPackages =
     with pkgs;
@@ -355,8 +236,6 @@ let
       cloudflared
       tmux
       ffmpeg
-      wakeonlan
-      rwcPower
       agent-browser
       agentSkillPath
       _1password-cli

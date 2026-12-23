@@ -48,6 +48,7 @@ dotfiles/
 │   │       ├── nh.nix        # nh 設定
 │   │       ├── dot.nix       # dotfiles操作CLI (dot.sh)
 │   │       ├── git.nix       # Git設定
+│   │       ├── rwc.nix       # Windows PC (rwc) のWOL・遠隔電源操作 (`rwc-power`)
 │   │       ├── neovim.nix    # Neovim本体と開発ツール供給
 │   │       ├── ghostty.nix   # Ghostty設定（programs.ghostty）
 │   │       ├── karabiner.nix # Karabiner（karabiner/へのシンボリックリンク）

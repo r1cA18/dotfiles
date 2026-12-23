@@ -65,7 +65,7 @@ mkdir -p ~/.config/rwc
 printf 'AA:BB:CC:DD:EE:FF\n' > ~/.config/rwc/mac
 ```
 
-操作コマンドは`nix/home-manager/programs/packages.nix`が`wakeonlan`と一緒に配布する。
+操作コマンドは`nix/home-manager/programs/rwc.nix`が`wakeonlan`と一緒に配布する。
 
 ```bash
 rwc-power wake --wait   # 外出先からもhomelab経由で有線LANへWOLを送りSSH復帰を待つ
