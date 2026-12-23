@@ -90,6 +90,14 @@ rwc-power status        # TailscaleとSSHの疎通を確認する
 
 物理モニターの電源を切った状態で配信しようとするとWindowsの画面キャプチャが失敗する場合がある。その運用へ移行するときはVirtual Display Driverの導入またはHDMIダミープラグを追加する。
 
+## Steam Link (比較・併用)
+
+`windows/configuration.dsc.yaml`で導入するSteamはログイン時に`steam.exe -silent`として自動起動し、Firewallも許可済み。Mac側のSteam Linkは`nix/darwin/configuration.nix`の`homebrew.masApps`で管理する。
+
+- Sunshineと違い`steam.exe`はWindowsサービスではないため、WOL起動直後の未ログイン状態では接続できない。外出先から使う場合はMoonlightで先にロック解除するか、Windowsログイン済みの状態で接続する
+- Steamの「設定 → Remote Play」でRemote PlayとNVIDIA GPUハードウェアエンコードを有効にしておく
+- iPadまたはMacのSteam Linkから`rwc`を選び、表示された4桁PINをSteam画面へ入力してペアリングする
+
 ## 日常の運用
 
 アプリやOS設定を変えるときは`windows/configuration.dsc.yaml`を編集し、管理者PowerShellで`setup.ps1`を再実行する。

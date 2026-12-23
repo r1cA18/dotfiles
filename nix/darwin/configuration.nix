@@ -117,6 +117,7 @@ in
     masApps = {
       "Developer" = 640199958;
       "RunCat Neo" = 6757801838;
+      "Steam Link" = 1246969117;
       "TestFlight" = 899247664;
       "WeChat" = 836500024;
       "Windows App" = 1295203466;

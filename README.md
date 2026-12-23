@@ -103,7 +103,6 @@ dotfiles/
 `dr`実行時に自動インストール：
 
 - `nh`
-- `gemini-cli`
 - `agent-browser`
 - `ast-grep`
 
