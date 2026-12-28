@@ -5,12 +5,12 @@
 }:
 mkGithubReleaseApp {
   pname = "recordly";
-  version = "1.4.0";
+  version = "2.0.0";
   owner = "webadderallorg";
   repo = "Recordly";
   # Apple Silicon ビルドのみ (Intel が必要になったら x64 dmg で分岐する)
   asset = "Recordly-arm64.dmg";
-  hash = "sha256-Ug7h1VcPI0LhJjBu2oS5XkQshEtvDoTG6BwghEW+jMQ=";
+  hash = "sha256-9ndlEATHvzCDD5zVeu320mz7LqRvRqZh1+1i+sTljqY=";
   format = "dmg";
   description = "Screen recording and editing desktop app for demo videos";
   platforms = [ "aarch64-darwin" ];
