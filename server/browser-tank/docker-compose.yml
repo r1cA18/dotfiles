@@ -1,0 +1,40 @@
+services:
+  browser-tank:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: browser-tank
+    restart: unless-stopped
+    init: true
+    shm_size: 2gb
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    pids_limit: 512
+    mem_limit: 4g
+    cpus: "2.0"
+    environment:
+      SCREEN_WIDTH: "${SCREEN_WIDTH:-1440}"
+      SCREEN_HEIGHT: "${SCREEN_HEIGHT:-900}"
+      START_URL: "${START_URL:-about:blank}"
+      CDP_ALLOW_ORIGINS: "${CDP_ALLOW_ORIGINS:-http://127.0.0.1:9222,http://localhost:9222}"
+      # Optional: mount a read-only x11vnc password file and set VNC_PASSWD_FILE=/run/secrets/vnc_passwd
+      # VNC_PASSWD_FILE: /run/secrets/vnc_passwd
+    ports:
+      # Bind to loopback by default. Set BROWSER_TANK_BIND_IP to the host's
+      # Tailscale IP (never 0.0.0.0) when remote Tailnet access is needed.
+      - "${BROWSER_TANK_BIND_IP:-127.0.0.1}:9222:9223"
+      - "${BROWSER_TANK_BIND_IP:-127.0.0.1}:6080:6080"
+    volumes:
+      - browser-profile:/home/browser/.config/chromium
+      # - ./secrets/vnc_passwd:/run/secrets/vnc_passwd:ro
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:9222/json/version"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+volumes:
+  browser-profile:

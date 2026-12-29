@@ -15,6 +15,8 @@ Usage: dot <command> [args]
   rollback          Switch back to the previous generation (macOS only)
   generations       List generations
   update [stage]... Update flake inputs, native tools and Homebrew
+  update-diff       Compare flake.lock changes against HEAD (or --base <ref>)
+  audit-telemetry   Check telemetry guardrails (/etc/hosts, T3 Code, active connections)
   search <query>    Search nixpkgs
   clean             Delete old generations and unused store paths
   storage [host]    Show disk usage of the main storage consumers
@@ -104,6 +106,279 @@ cmd_update() {
     echo "Review 'git diff' in $flake, then run: dot apply"
   fi
   return "$status"
+}
+
+cmd_update_diff() {
+  local json=0 base="HEAD"
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+    --json) json=1 ;;
+    --base)
+      if [ "$#" -lt 2 ]; then
+        echo "usage: dot update-diff [--json] [--base <ref>]" >&2
+        return 64
+      fi
+      base=$2
+      shift
+      ;;
+    -h | --help)
+      echo "usage: dot update-diff [--json] [--base <ref>]"
+      return 0
+      ;;
+    *)
+      echo "usage: dot update-diff [--json] [--base <ref>]" >&2
+      return 64
+      ;;
+    esac
+    shift
+  done
+
+  if [ ! -f "$flake/flake.lock" ]; then
+    echo "dot update-diff: missing $flake/flake.lock" >&2
+    return 1
+  fi
+  if ! git -C "$flake" rev-parse --git-dir >/dev/null 2>&1; then
+    echo "dot update-diff: $flake is not a Git repository" >&2
+    return 1
+  fi
+
+  local base_lock
+  if ! base_lock=$(git -C "$flake" show "$base:flake.lock" 2>/dev/null); then
+    echo "dot update-diff: cannot read flake.lock at $base" >&2
+    return 1
+  fi
+
+  local diff_json
+  diff_json=$(jq -n \
+    --arg base "$base" \
+    --arg flake "$flake" \
+    --argjson old "$base_lock" \
+    --slurpfile new_arr "$flake/flake.lock" '
+    ($new_arr[0].nodes // {}) as $new_nodes |
+    ($old.nodes // {}) as $old_nodes |
+    ((($old_nodes | keys) + ($new_nodes | keys)) | unique | map(select(. != "root"))) as $names |
+    def gh_compare($type; $owner; $repo; $o; $n):
+      if $type == "github" and ($owner != null) and ($repo != null) then
+        if ($o != null) and ($n != null) then
+          "https://github.com/\($owner)/\($repo)/compare/\($o)...\($n)"
+        elif $n != null then
+          "https://github.com/\($owner)/\($repo)/commit/\($n)"
+        elif $o != null then
+          "https://github.com/\($owner)/\($repo)/commit/\($o)"
+        else null end
+      else null end;
+    [
+      $names[] as $name |
+      ($old_nodes[$name].locked // null) as $o |
+      ($new_nodes[$name].locked // null) as $n |
+      if ($o == null) and ($n != null) then
+        {
+          name: $name,
+          status: "added",
+          type: ($n.type // null),
+          owner: ($n.owner // null),
+          repo: ($n.repo // null),
+          old_rev: null,
+          new_rev: ($n.rev // null),
+          old_last_modified: null,
+          new_last_modified: ($n.lastModified // null),
+          compare_url: gh_compare($n.type; $n.owner; $n.repo; null; $n.rev)
+        }
+      elif ($o != null) and ($n == null) then
+        {
+          name: $name,
+          status: "removed",
+          type: ($o.type // null),
+          owner: ($o.owner // null),
+          repo: ($o.repo // null),
+          old_rev: ($o.rev // null),
+          new_rev: null,
+          old_last_modified: ($o.lastModified // null),
+          new_last_modified: null,
+          compare_url: gh_compare($o.type; $o.owner; $o.repo; $o.rev; null)
+        }
+      elif ($o != null) and ($n != null) and (($o.rev != $n.rev) or ($o.narHash != $n.narHash)) then
+        {
+          name: $name,
+          status: "updated",
+          type: ($n.type // $o.type // null),
+          owner: ($n.owner // $o.owner // null),
+          repo: ($n.repo // $o.repo // null),
+          old_rev: ($o.rev // null),
+          new_rev: ($n.rev // null),
+          old_last_modified: ($o.lastModified // null),
+          new_last_modified: ($n.lastModified // null),
+          compare_url: gh_compare(($n.type // $o.type); ($n.owner // $o.owner); ($n.repo // $o.repo); $o.rev; $n.rev)
+        }
+      else empty end
+    ] as $changes |
+    {
+      base: $base,
+      flake: $flake,
+      changed_count: ($changes | length),
+      changes: $changes
+    }
+  ')
+
+  if [ "$json" = 1 ]; then
+    printf '%s\n' "$diff_json"
+    return 0
+  fi
+
+  local count
+  count=$(printf '%s\n' "$diff_json" | jq -r '.changed_count')
+  if [ "$count" = 0 ]; then
+    echo "dot update-diff: no flake.lock changes against $base"
+    return 0
+  fi
+
+  printf '%s\n' "$diff_json" | jq -r '
+    .changes[] |
+    if .status == "updated" then
+      "updated  \(.name)  \((.old_rev // "none")[0:8]) -> \((.new_rev // "none")[0:8])" +
+      (if .compare_url then "  \(.compare_url)" else "" end)
+    elif .status == "added" then
+      "added    \(.name)  \((.new_rev // "none")[0:8])" +
+      (if .compare_url then "  \(.compare_url)" else "" end)
+    else
+      "removed  \(.name)  \((.old_rev // "none")[0:8])" +
+      (if .compare_url then "  \(.compare_url)" else "" end)
+    end
+  '
+}
+
+hosts_blocks_domain() {
+  local hosts_file=$1 domain=$2
+  [ -r "$hosts_file" ] || return 1
+  awk -v domain="$domain" '
+    {
+      sub(/#.*/, "")
+      if (NF < 2) next
+      if ($1 == "0.0.0.0" || $1 == "127.0.0.1" || $1 == "::" || $1 == "::1") {
+        for (i = 2; i <= NF; i++) {
+          if ($i == domain) { found = 1; exit }
+        }
+      }
+    }
+    END { exit(found ? 0 : 1) }
+  ' "$hosts_file"
+}
+
+cmd_audit_telemetry() {
+  local json=0
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+    --json) json=1 ;;
+    -h | --help)
+      echo "usage: dot audit-telemetry [--json]"
+      return 0
+      ;;
+    *)
+      echo "usage: dot audit-telemetry [--json]" >&2
+      return 64
+      ;;
+    esac
+    shift
+  done
+
+  local hosts_file="${DOT_HOSTS_FILE:-/etc/hosts}"
+  local t3_blocked=false
+  if hosts_blocks_domain "$hosts_file" "ingest.t3.codes"; then
+    t3_blocked=true
+  fi
+
+  local t3_config="" t3_status="not_installed" candidate
+  local -a t3_candidates=()
+  if [ -n "${DOT_T3_CONFIG-}" ]; then
+    t3_candidates=("$DOT_T3_CONFIG")
+  else
+    t3_candidates=(
+      "$HOME/.t3/config.json"
+      "$HOME/.config/t3-code/config.json"
+      "$HOME/Library/Application Support/T3 Code/config.json"
+      "$HOME/.config/T3 Code/config.json"
+    )
+  fi
+  for candidate in "${t3_candidates[@]}"; do
+    if [ -f "$candidate" ]; then
+      t3_config=$candidate
+      break
+    fi
+  done
+  if [ -n "$t3_config" ]; then
+    t3_status=$(jq -r '
+      if (.telemetry == false or .telemetry == "off" or (.telemetry | type == "object" and .enabled == false) or .enableTelemetry == false) then
+        "disabled"
+      elif (.telemetry == true or .telemetry == "on" or (.telemetry | type == "object" and .enabled == true) or .enableTelemetry == true) then
+        "enabled"
+      else
+        "unknown"
+      end
+    ' "$t3_config" 2>/dev/null || echo "unknown")
+  fi
+
+  local net_raw="" net_matches=""
+  local telemetry_regex='(ingest\.t3\.codes|telemetry\.t3\.codes|us\.i\.posthog\.com|eu\.i\.posthog\.com|ingest\.sentry\.io|api\.segment\.io|t\.datadoghq\.com)'
+  if [ -n "${DOT_AUDIT_NET_FILE-}" ]; then
+    if [ -r "$DOT_AUDIT_NET_FILE" ]; then
+      net_raw=$(cat "$DOT_AUDIT_NET_FILE")
+    fi
+  elif command -v lsof >/dev/null 2>&1; then
+    net_raw=$(timeout 3 lsof -P -iTCP -sTCP:ESTABLISHED 2>/dev/null || true)
+  elif command -v ss >/dev/null 2>&1; then
+    net_raw=$(timeout 3 ss -tp state established 2>/dev/null || true)
+  fi
+  if [ -n "$net_raw" ]; then
+    net_matches=$(printf '%s\n' "$net_raw" | grep -E "$telemetry_regex" || true)
+  fi
+
+  local report_json ok
+  report_json=$(jq -n \
+    --arg hosts_file "$hosts_file" \
+    --argjson t3_blocked "$t3_blocked" \
+    --arg t3_status "$t3_status" \
+    --arg t3_config "$t3_config" \
+    --arg net_matches "$net_matches" '
+    ($net_matches | split("\n") | map(select(length > 0))) as $conns |
+    [
+      (if ($t3_blocked | not) then "ingest.t3.codes is not blocked in \($hosts_file)" else empty end),
+      (if $t3_status == "enabled" then "T3 Code telemetry is enabled in \($t3_config)" else empty end),
+      (if ($conns | length) > 0 then "active telemetry connections detected (\($conns | length))" else empty end)
+    ] as $warnings |
+    {
+      ok: (($warnings | length) == 0),
+      hosts_file: $hosts_file,
+      hosts_blocks: [
+        { domain: "ingest.t3.codes", blocked: $t3_blocked }
+      ],
+      t3_code: {
+        status: $t3_status,
+        config_path: (if $t3_config == "" then null else $t3_config end)
+      },
+      active_connections: $conns,
+      warnings: $warnings
+    }
+  ')
+
+  ok=$(printf '%s\n' "$report_json" | jq -r '.ok')
+  if [ "$json" = 1 ]; then
+    printf '%s\n' "$report_json"
+  else
+    printf '%s\n' "$report_json" | jq -r '
+      "telemetry audit: \(if .ok then "PASS" else "FAIL" end)",
+      "  hosts (\(.hosts_file)):",
+      (.hosts_blocks[] | "    \(.domain): \(if .blocked then "blocked" else "UNBLOCKED" end)"),
+      "  t3_code: \(.t3_code.status)" + (if .t3_code.config_path then " (\(.t3_code.config_path))" else "" end),
+      "  active_connections: \(.active_connections | length)",
+      (.active_connections[] | "    \(.)"),
+      (if (.warnings | length) > 0 then "  warnings:", (.warnings[] | "    - \(.)") else empty end)
+    '
+  fi
+
+  if [ "$ok" = true ]; then
+    return 0
+  fi
+  return 1
 }
 
 develop_root() {
@@ -315,6 +590,8 @@ generations)
   fi
   ;;
 update) cmd_update "$@" ;;
+update-diff | diff-upstream) cmd_update_diff "$@" ;;
+audit-telemetry) cmd_audit_telemetry "$@" ;;
 search) nix search nixpkgs "$@" ;;
 clean) nh clean all --keep-since 14d --keep 5 "$@" ;;
 storage) cmd_storage "$@" ;;
