@@ -560,6 +560,21 @@ let
       ];
       mcp.local.command = lib.getExe pkgs.mcp-nixos;
     };
+    dotfiles = {
+      kind = "mcp";
+      tier = "catalog";
+      tags = [
+        "nix"
+        "dotfiles"
+      ];
+      description = "Read-only dotfiles operations via dot (status, update-diff, audit-telemetry, build, storage)";
+      source = "scripts/dotfiles-mcp/index.ts";
+      detect.files = [ "nix/home-manager/programs/dot.sh" ];
+      mcp.local = {
+        command = lib.getExe pkgs.bun;
+        args = [ "${homeDir}/dotfiles/scripts/dotfiles-mcp/index.ts" ];
+      };
+    };
     sosumi = {
       kind = "mcp";
       tier = "catalog";

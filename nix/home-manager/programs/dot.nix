@@ -13,7 +13,9 @@ let
     name = "dot";
     runtimeInputs = [
       pkgs.coreutils
+      pkgs.gawk
       pkgs.git
+      pkgs.gnugrep
       pkgs.jq
       pkgs.nh
       pkgs.nix

@@ -23,7 +23,11 @@ require_commands() {
 
 unit() {
   bash scripts/lint-doc-paths.sh
-  DOTFILES_TEST_NIX=0 WORKSPACE_BIN='' INDEXION_BIN='' R1CODE_DEPLOY_BASH='' \
+  GIT_AUTHOR_NAME="${GIT_AUTHOR_NAME:-test}" \
+    GIT_AUTHOR_EMAIL="${GIT_AUTHOR_EMAIL:-test@example.com}" \
+    GIT_COMMITTER_NAME="${GIT_COMMITTER_NAME:-test}" \
+    GIT_COMMITTER_EMAIL="${GIT_COMMITTER_EMAIL:-test@example.com}" \
+    DOTFILES_TEST_NIX=0 WORKSPACE_BIN='' INDEXION_BIN='' R1CODE_DEPLOY_BASH='' \
     bun test tests agents/hooks claude/hooks agents/skills
 }
 
