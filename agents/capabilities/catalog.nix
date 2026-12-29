@@ -548,6 +548,35 @@ let
         ];
       };
     };
+    # Meta VR CLI (formerly hzdb): the npm package fetches Meta's binary for
+    # its version, checked against a sha256 it carries, into ~/.metavr. About
+    # 50 tools, so it is enabled per project only.
+    metavr = {
+      kind = "mcp";
+      tier = "catalog";
+      tags = [
+        "vr"
+        "pinned runner"
+      ];
+      description = "Meta Quest development: screenshots, logs, apps, traces and Meta's docs (Meta VR CLI)";
+      source = "npm @meta-quest/metavr 1.12.1 (pinned runner; not in nixpkgs)";
+      hosts = [ "mac" ];
+      detect.contains."Cargo.toml" = [ "openxr" ];
+      mcp.local = {
+        # Undocumented switch: stops the essential telemetry too, which
+        # `metavr telemetry disable` keeps. Recheck it when the pin moves.
+        # Set through env(1) because `env` here takes secret references only.
+        command = lib.getExe' pkgs.coreutils "env";
+        args = [
+          "METAVR_DISABLE_TELEMETRY=1"
+          (lib.getExe' pkgs.nodejs "npx")
+          "-y"
+          "@meta-quest/metavr@1.12.1"
+          "mcp"
+          "server"
+        ];
+      };
+    };
     mcp-nixos = {
       kind = "mcp";
       tier = "catalog";
