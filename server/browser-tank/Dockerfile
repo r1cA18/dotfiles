@@ -4,7 +4,6 @@ ENV DEBIAN_FRONTEND=noninteractive
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
-    chromium \
     curl \
     fluxbox \
     fonts-noto-cjk \
@@ -14,6 +13,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     websockify \
     x11vnc \
     xvfb \
+    && curl -fsSL -o /tmp/google-chrome-stable_current_amd64.deb \
+        https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb \
+    && apt-get install -y --no-install-recommends /tmp/google-chrome-stable_current_amd64.deb \
+    && rm -f /tmp/google-chrome-stable_current_amd64.deb \
     && rm -rf /var/lib/apt/lists/*
 
 RUN groupadd --gid 1000 browser \

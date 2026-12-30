@@ -61,24 +61,30 @@ pids+=("$!")
 websockify --web=/usr/share/novnc 0.0.0.0:6080 127.0.0.1:5900 >/dev/null 2>&1 &
 pids+=("$!")
 
-# Chromium binds CDP to loopback; socat forwards container-network port 9223
+# Google Chrome binds CDP to loopback; socat forwards container-network port 9223
 # to 127.0.0.1:9222 while Docker publishes 9223 only on loopback/Tailscale.
 socat TCP-LISTEN:9223,bind=0.0.0.0,fork,reuseaddr TCP:127.0.0.1:9222 &
 pids+=("$!")
 
-chromium \
+profile_dir="/home/browser/.config/chromium"
+rm -f \
+  "${profile_dir}/SingletonLock" \
+  "${profile_dir}/SingletonSocket" \
+  "${profile_dir}/SingletonCookie"
+
+google-chrome-stable \
   --no-sandbox \
   --disable-dev-shm-usage \
   --disable-gpu \
   --no-first-run \
   --no-default-browser-check \
   --start-maximized \
-  --user-data-dir=/home/browser/.config/chromium \
+  --user-data-dir="$profile_dir" \
   --remote-debugging-address=127.0.0.1 \
   --remote-debugging-port=9222 \
   --remote-allow-origins="$cdp_allow_origins" \
   "$start_url" &
-chromium_pid=$!
-pids+=("$chromium_pid")
+chrome_pid=$!
+pids+=("$chrome_pid")
 
-wait "$chromium_pid"
+wait "$chrome_pid"
